@@ -6,6 +6,8 @@ from cryptography.fernet import Fernet
 os.environ["FERNET_KEY"] = Fernet.generate_key().decode()
 os.environ["JWT_SECRET"] = "test-jwt-secret-that-is-at-least-32-bytes"
 os.environ["GROQ_API_KEY"] = "test-groq-key"
+# Never let a test reach the real database (Neon) even if .env sets DATABASE_URL.
+os.environ["DATABASE_URL"] = "sqlite://"
 
 import pytest
 from sqlmodel import SQLModel, Session, create_engine

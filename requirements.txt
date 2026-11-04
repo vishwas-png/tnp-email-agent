@@ -5,6 +5,8 @@ uvicorn==0.52.1
 
 # Database
 sqlmodel==0.0.39
+alembic==1.20.1
+psycopg[binary]==3.3.8
 
 # Scheduler
 APScheduler==3.11.3
