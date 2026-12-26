@@ -291,3 +291,30 @@ question -> planner (LLM call 1) -> SearchFilters -> search (Postgres) -> prompt
 - Names and phone numbers are NOT hidden and do reach Groq. Coordinators' phone numbers can appear in answers.
 - An answer takes about 4 to 13 seconds. No per-user limit on questions, so one user can use up the shared Groq quota, which the pipeline also needs.
 - History comes from the browser, so a user can fake it. It only affects their own answers.
+
+---
+
+## Stage 6c — Chat page (2026-12-26)
+
+### What was built
+- `src/api.js` `streamChat()`: shares the 401 refresh-and-retry with `apiFetch`, then reads the event stream.
+- `src/lib/use-chat.js`: chat state. One item = question + answer + sources + status (thinking, writing, done, stopped, error).
+- `src/components/chat/`: `AnswerText`, `SourceCard`, `Exchange`, `Composer`. Page: `src/pages/chatbot.jsx`.
+- Suggested questions, stop, try again, new chat, clickable citation numbers that open the source card.
+
+### Why these designs
+- **`fetch` + stream reader, not `EventSource`:** EventSource only sends GET, and a question belongs in a POST body.
+- **Buffer in the parser:** a network chunk can end in the middle of an event. Only text up to the last blank line is parsed.
+- **No raw HTML, no Markdown library:** the answer comes from an LLM that read outside emails. React elements are built by hand, so `<img onerror=...>` shows as plain text. Links in answers stay plain text; only the source card has a checked Apply link.
+- **Failed or stopped answers are not sent as history,** so they cannot confuse the next question.
+- **Scroll follows the answer only when the reader is already at the bottom.**
+- **Screen readers hear "Answer ready" once,** not every word.
+
+### Checked
+- Headless Edge with a fake backend and made-up notices, 1366 px and 360 px: welcome, thinking, streamed answer, sources, follow-up history, stop, 429 message, connection cut, new chat, light mode. No sideways page scroll, no console errors, injected HTML did not run.
+- Not checked: the page with a real login and real answers (browser extension was not connected), Safari, Firefox, screen readers.
+
+### Limits
+- The chat is lost on refresh or when leaving the page.
+- Stop hides the rest of the answer, but the question's tokens are already used.
+- `field-sizing: content` (input grows with text) needs a recent browser; older ones keep one line and scroll.

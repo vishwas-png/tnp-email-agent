@@ -35,7 +35,7 @@ function StatTiles() {
   );
 }
 
-function ActionCard({ to, icon: Icon, title, text, tag }) {
+function ActionCard({ to, icon: Icon, title, text }) {
   return (
     <Link
       to={to}
@@ -46,7 +46,6 @@ function ActionCard({ to, icon: Icon, title, text, tag }) {
         <span className="grid size-11 place-items-center rounded-xl bg-gradient-to-br from-primary to-placement text-primary-foreground shadow-lg shadow-primary/25">
           <Icon className="size-5" />
         </span>
-        {tag && <span className="rounded-full border px-2.5 py-0.5 text-xs text-muted-foreground">{tag}</span>}
       </div>
       <h2 className="relative mt-5 text-lg font-semibold tracking-tight">{title}</h2>
       <p className="relative mt-1 text-sm text-muted-foreground">{text}</p>
@@ -110,7 +109,7 @@ function HomePage() {
       <div className="grid gap-6 lg:grid-cols-5">
         <div className="grid gap-4 sm:grid-cols-2 lg:col-span-3 lg:grid-cols-1 xl:grid-cols-2">
           <ActionCard to="/dashboard" icon={LayoutGrid} title="Dashboard" text="Browse, search and filter every notice with deadlines at a glance." />
-          <ActionCard to="/chatbot" icon={MessageSquareText} title="Chatbot" text="Ask questions about your notices in plain English." tag="Coming soon" />
+          <ActionCard to="/chatbot" icon={MessageSquareText} title="Chatbot" text="Ask questions about your notices in plain English." />
         </div>
         <div className="lg:col-span-2">
           <UpcomingDeadlines />
