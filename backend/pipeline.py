@@ -1,4 +1,5 @@
 from datetime import datetime, timezone, timedelta
+import groq
 from sqlmodel import Session, select
 
 from backend.gmail.fetch import fetch_tnp_emails
@@ -45,6 +46,10 @@ def notify_if_verified(session, user, extraction_row, email_row):
 def process_email(session, user, email_row, raw_email):
     try:
         result = workflow.invoke({"raw_email": raw_email})
+    except groq.RateLimitError:
+        # Nothing is wrong with this email, so it must not use up one of its attempts.
+        # The next email would hit the same limit, so the caller stops the whole run.
+        raise
     except Exception as e:
         failure = record_failure(session, email_row.id)
         print(f"Email {email_row.id} failed (attempt {failure.retry_count}): {type(e).__name__}")
@@ -61,9 +66,20 @@ def process_email(session, user, email_row, raw_email):
 def process_user(session, user):
     service = get_gmail_service(user.email)
 
-    # Pass 1: saved emails whose processing crashed or never finished. Runs first so
-    # an email that fails in pass 2 is not retried again in the same run.
-    for email_row in get_stuck_emails(session, user_id=user.id):
+    # Read this list first, so an email that fails in pass 1 is not retried in the same run.
+    stuck_emails = get_stuck_emails(session, user_id=user.id)
+
+    # Pass 1: new emails since the newest one we have saved (the bookmark). They go first,
+    # so a backlog cannot use up the LLM quota before today's notices are read.
+    latest = get_latest_received_at(session, user_id=user.id)
+    for raw_email in fetch_tnp_emails(service, after=latest):
+        if is_duplicate_email(session, raw_email.gmail_message_id):
+            continue
+        email_row = save_email(session, raw_email, user_id=user.id)
+        process_email(session, user, email_row, raw_email)
+
+    # Pass 2: saved emails whose processing crashed or never finished.
+    for email_row in stuck_emails:
         raw_email = RawEmail(
             gmail_message_id=email_row.gmail_message_id,
             subject=email_row.subject or "",
@@ -71,14 +87,6 @@ def process_user(session, user):
             received_at=as_utc(email_row.received_at),
         )
         print(f"Retrying stuck email {email_row.id}")
-        process_email(session, user, email_row, raw_email)
-
-    # Pass 2: new emails since the newest one we have saved (the bookmark).
-    latest = get_latest_received_at(session, user_id=user.id)
-    for raw_email in fetch_tnp_emails(service, after=latest):
-        if is_duplicate_email(session, raw_email.gmail_message_id):
-            continue
-        email_row = save_email(session, raw_email, user_id=user.id)
         process_email(session, user, email_row, raw_email)
 
 
@@ -104,12 +112,18 @@ def run_pipeline() -> int:
 
 def process_all_users() -> int:
     skipped = 0
+    quota_left = True
     with Session(engine) as session:
         users = session.exec(select(User)).all()
         for user in users:
             # One user's failure (revoked token, Gmail outage) must not stop the others.
             try:
-                process_user(session, user)
+                if quota_left:
+                    process_user(session, user)
+            except groq.RateLimitError:
+                session.rollback()
+                quota_left = False
+                print("LLM limit reached. Stopping here; the next run continues with the remaining emails.")
             except Exception as e:
                 session.rollback()
                 skipped += 1

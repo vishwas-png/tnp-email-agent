@@ -121,3 +121,28 @@ def test_stuck_email_recovers_into_a_single_row(session, user, wired, monkeypatc
     rows = session.exec(select(ExtractedInfoDB)).all()
     assert [r.processing_status for r in rows] == ["verified"]
     assert len(pushes) == 1
+
+
+def test_rate_limit_stops_the_run_without_using_up_attempts(session, engine, user, monkeypatch):
+    import groq
+    import httpx
+    make_user(session, "second@example.com")
+    response = httpx.Response(429, request=httpx.Request("POST", "https://llm"))
+    calls = []
+
+    class LimitedWorkflow:
+        def invoke(self, state):
+            calls.append(state["raw_email"].gmail_message_id)
+            raise groq.RateLimitError("limit", response=response, body=None)
+
+    now = datetime.now(timezone.utc)
+    monkeypatch.setattr(pipeline, "engine", engine)
+    monkeypatch.setattr(pipeline, "workflow", LimitedWorkflow())
+    monkeypatch.setattr(pipeline, "get_gmail_service", lambda email: None)
+    monkeypatch.setattr(pipeline, "fetch_tnp_emails", lambda service, after=None: [raw("m1", now), raw("m2", now)])
+
+    for _ in range(MAX_PIPELINE_ATTEMPTS + 1):
+        assert pipeline.process_all_users() == 0
+    session.expire_all()
+    assert set(calls) == {"m1", "m2"} and len(calls) == MAX_PIPELINE_ATTEMPTS + 1   # one try per run, one user
+    assert session.exec(select(ExtractedInfoDB)).all() == []    # still waiting, never given up

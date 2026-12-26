@@ -435,3 +435,24 @@ A new account does not need months of expired notices. Reading them costs LLM qu
 
 ### Future idea: read each email once for everyone
 TNP sends the same email to many students, and we pay for the LLM once per student. Sharing one extraction between users (matched by the email's Message-ID header) would cut that cost. It needs care: only share when the content is truly the same, never share personal emails.
+
+---
+
+## Stage 7d — First real pipeline run on Neon: the LLM quota (2026-12-27)
+
+### What happened
+- Gmail to Neon worked for both accounts: 100 new emails saved, 8 processed, then 92 failed with `RateLimitError`.
+- Groq's response headers show the real limit of this account: **100 requests a day** and 8,000 tokens a minute. Earlier notes used 200,000 tokens a day from third-party pages. The request limit is reached first.
+- One email needs 2 requests (classify, then extract or summarise). One chat question also needs 2. So the plan allows about 50 emails **or** questions a day in total.
+
+### The bug
+A rate limit counted as a failed attempt. After 3 attempts an email becomes `failed_error` and is never tried again. So a few runs without quota would have lost good emails for ever.
+
+### The fix
+- A rate limit stops the run. The email keeps its attempts and waits for the next run.
+- New emails now go before old waiting ones, so a backlog cannot delay today's notices.
+- Lesson: separate "this item is bad" (count it, give up later) from "the service is busy" (pause, blame nothing).
+
+### Limits
+- The 92 emails keep the one attempt they lost, so they have 2 left.
+- The pipeline and the chatbot share the quota. A backlog can still leave nothing for the chatbot.

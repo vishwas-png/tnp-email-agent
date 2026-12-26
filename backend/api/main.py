@@ -107,7 +107,7 @@ class ChatRequest(BaseModel):
 
 
 CHAT_TEXT_RESULTS = 8
-chat_limit = DailyLimit(20)     # Groq's free quota is roughly 30 questions a day for everyone together
+chat_limit = DailyLimit(20)     # Groq's free plan gave us 100 requests a day; a question uses 2, and the pipeline shares them
 CHAT_WIDE_RESULTS = 15      # lists use short summaries; one company's updates are mostly short
 
 
