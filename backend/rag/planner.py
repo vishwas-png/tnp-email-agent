@@ -16,7 +16,8 @@ Rules:
 - search_text: the topic to look for, as a short standalone phrase. Use the conversation to replace words like "it" or "that company". Always fill it for a specific fact (time, venue, stipend, a rule). Leave it empty only when the filters alone answer the question, for example "which internships are open", "deadlines this week" or "everything about Acme".
 - category: only when the user asks for internships, or for placements / full-time jobs. Otherwise null.
 - company: only a company the user names or clearly refers to.
-- only_open: true when the user wants things they can still apply to.
+- only_open: true only when the user asks what is open now, with words like "still open", "currently" or "can still apply". Asking about rules or eligibility ("can I apply if...") is not that.
+- Any condition with no field of its own (a city, a branch, a type of student, a skill) goes in search_text. Example: "drives in Pune for diploma students" gives search_text "Pune diploma students".
 - deadline_from / deadline_to: days, only when the user asks about deadlines in a period. "Missed" deadlines end today.
 - received_from / received_to: days, only when the user asks when a notice was sent.
 - Do not add a filter the user did not ask for. A wrong filter hides the right notice.
@@ -54,7 +55,9 @@ def to_filters(plan: SearchPlan, now: datetime) -> SearchFilters:
     if company and company.lower() in NOT_COMPANIES:
         company = None
     deadline_from = day_start(plan.deadline_from)
-    if plan.only_open:
+    # For one company, show its notices and let the answer say whether the date has passed.
+    # Filtering would turn "can I apply to both roles?" into "nothing found".
+    if plan.only_open and not company:
         deadline_from = max(deadline_from or now, now)
     return SearchFilters(
         # A company is already precise. Categories are often saved wrong, so adding one could hide a match.

@@ -199,3 +199,7 @@ def test_list_items_dropped_by_the_llm_are_added_back(client, session, user, use
 
 def test_tnp_is_not_treated_as_a_company():
     assert to_filters(plan_of(company="TNP"), NOW).company is None
+
+
+def test_open_filter_is_not_used_for_one_company():
+    assert to_filters(plan_of(company="Acme", only_open=True), NOW).deadline_from is None

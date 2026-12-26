@@ -318,3 +318,34 @@ question -> planner (LLM call 1) -> SearchFilters -> search (Postgres) -> prompt
 - The chat is lost on refresh or when leaving the page.
 - Stop hides the rest of the answer, but the question's tokens are already used.
 - `field-sizing: content` (input grows with text) needs a recent browser; older ones keep one line and scroll.
+
+---
+
+## Stage 6d — Answer evaluation (2026-12-27)
+
+### What was built
+- `scripts/eval_chat.py`: asks 21 real questions through `/chat` and checks answers against facts read from the emails by hand. Checks: right fact, right email cited, says "I don't have that" when it should, no addresses leaked. Saves progress, so a rate limit does not lose the run.
+- **Why fixed checks, not an LLM judge:** free, repeatable, and easy to argue about. The price: it only checks the facts we listed, not whether every sentence is true.
+
+### Results
+| | First run | After the fix |
+|---|---|---|
+| All checks | 19/21 | 20/21 |
+| Right facts | 14/16 | 15/16 |
+| Right email cited | 13/15 | 15/15 |
+| Refuses unknown questions | 4/4 | 4/4 (not rerun) |
+| No addresses leaked | 1/1 | 1/1 (not rerun) |
+
+- "After the fix" reran only the 2 failed answers. For the rest, planner + search was rechecked (right email found for 14/14), but the answers were not generated again.
+- **Report 19/21 as the honest first score.** 20/21 was reached after looking at the failures.
+
+### What failed and why
+- "Can I apply for both roles?" and "drives only for girls" returned nothing. The planner read them as "open now" and filtered out every passed deadline. A wrong filter is worse than no filter: it hides the right notice completely.
+- Fix: company questions never get the "open" filter, and conditions without a field (city, type of student) must go into the search text. Two new wordings that were not in the set also worked.
+- Still failing: "drives only for girls" names one of the two companies.
+- `scripts/ask.py` picked a random user once a second account existed. A SELECT without ORDER BY has no guaranteed order.
+
+### Limits
+- 21 questions written by one person, some already used while building. This is a smoke test, not proof of accuracy.
+- The address test still lists other students' names, only the addresses are hidden.
+- The second Google account can log in and sees 0 notices of the first one. Fetching mail for it has not been tested.

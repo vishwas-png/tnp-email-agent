@@ -49,7 +49,7 @@ if __name__ == "__main__":
 
     main.make_plan = show_plan
     with Session(engine) as session:
-        email = session.exec(select(User.email)).first()
+        email = session.exec(select(User.email).order_by(User.id)).first()
     client = TestClient(main.app)
     client.cookies.set("access_token", create_access_token(email))
     history = []

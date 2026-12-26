@@ -40,7 +40,7 @@ def evaluate(session, user_id, questions, modes):
 if __name__ == "__main__":
     questions = json.loads(QUESTIONS.read_text(encoding="utf-8"))
     with Session(engine) as session:
-        user_id = session.exec(select(User.id)).first()
+        user_id = session.exec(select(User.id).order_by(User.id)).first()
         for name, modes in MODES.items():
             rows = evaluate(session, user_id, questions, modes)
             text_rows = [r for r in rows if r["item"]["expect"] and "query" not in r["item"]]
