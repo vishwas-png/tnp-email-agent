@@ -146,3 +146,79 @@ def test_rate_limit_stops_the_run_without_using_up_attempts(session, engine, use
     session.expire_all()
     assert set(calls) == {"m1", "m2"} and len(calls) == MAX_PIPELINE_ATTEMPTS + 1   # one try per run, one user
     assert session.exec(select(ExtractedInfoDB)).all() == []    # still waiting, never given up
+
+
+class CountingWorkflow:
+    calls = 0
+
+    def invoke(self, state):
+        self.calls += 1
+        return verified_result(datetime(2026, 11, 2, 18, 0, tzinfo=timezone.utc))
+
+
+def same_email(msg_id, at, **changes):
+    return RawEmail(**{"gmail_message_id": msg_id, "subject": "Acme", "body": "Apply", "received_at": at, **changes})
+
+
+def process(session, user, email):
+    row = save_email(session, email, user_id=user.id)
+    pipeline.process_email(session, user, row, email)
+    return session.exec(select(ExtractedInfoDB).where(ExtractedInfoDB.email_id == row.id)).first()
+
+
+def test_identical_email_for_a_second_user_needs_no_llm_and_still_notifies(session, user, pushes, monkeypatch):
+    llm = CountingWorkflow()
+    monkeypatch.setattr(pipeline, "workflow", llm)
+    other, now = make_user(session, "second@example.com"), datetime.now(timezone.utc)
+
+    first = process(session, user, same_email("a", now))
+    copy = process(session, other, same_email("b", now))
+
+    assert llm.calls == 1
+    assert copy.id != first.id and copy.processing_status == "verified"
+    assert (copy.company_name, copy.summary, copy.deadline) == (first.company_name, first.summary, first.deadline)
+    assert [user_id for user_id, *_ in pushes] == [user.id, other.id]
+
+
+@pytest.mark.parametrize("change", [{"body": "Apply, Asha"}, {"subject": "Acme 2"},
+                                    {"received_at": datetime.now(timezone.utc) - timedelta(days=1)}])
+def test_any_difference_means_the_llm_reads_it(session, user, pushes, monkeypatch, change):
+    llm = CountingWorkflow()
+    monkeypatch.setattr(pipeline, "workflow", llm)
+    now = datetime.now(timezone.utc)
+    process(session, user, same_email("a", now))
+    process(session, make_user(session, "second@example.com"), same_email("b", now, **change))
+    assert llm.calls == 2
+
+
+def test_failed_result_is_not_copied(session, user, pushes, monkeypatch):
+    now = datetime.now(timezone.utc)
+    row = save_email(session, same_email("a", now), user_id=user.id)
+    save_extraction_result(session, row.id, {**verified_result(), "processing_status": "failed_validation"})
+    llm = CountingWorkflow()
+    monkeypatch.setattr(pipeline, "workflow", llm)
+    process(session, make_user(session, "second@example.com"), same_email("b", now))
+    assert llm.calls == 1
+
+
+def test_second_user_still_gets_free_copies_when_the_quota_is_used_up(session, engine, user, pushes, monkeypatch):
+    import groq
+    import httpx
+    other, now = make_user(session, "second@example.com"), datetime.now(timezone.utc)
+    row = save_email(session, same_email("a", now), user_id=user.id)
+    save_extraction_result(session, row.id, verified_result())
+    inbox = {user.email: [same_email("new", now + timedelta(minutes=1), subject="Other")],
+             other.email: [same_email("b", now)]}
+
+    class NoQuota:
+        def invoke(self, state):
+            raise groq.RateLimitError("limit", response=httpx.Response(429, request=httpx.Request("POST", "https://llm")), body=None)
+
+    monkeypatch.setattr(pipeline, "engine", engine)
+    monkeypatch.setattr(pipeline, "workflow", NoQuota())
+    monkeypatch.setattr(pipeline, "get_gmail_service", lambda email: email)
+    monkeypatch.setattr(pipeline, "fetch_tnp_emails", lambda service, after=None: inbox[service])
+    pipeline.process_all_users()
+    session.expire_all()
+    copied = session.exec(select(ExtractedInfoDB).join(Email).where(Email.user_id == other.id)).all()
+    assert [c.processing_status for c in copied] == ["verified"]

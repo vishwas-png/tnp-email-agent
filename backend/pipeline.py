@@ -12,6 +12,7 @@ from backend.db.crud import (
     save_email,
     save_extraction_result,
     record_failure,
+    reuse_extraction,
     get_latest_received_at,
     get_stuck_emails,
 )
@@ -44,19 +45,23 @@ def notify_if_verified(session, user, extraction_row, email_row):
 
 
 def process_email(session, user, email_row, raw_email):
-    try:
-        result = workflow.invoke({"raw_email": raw_email})
-    except groq.RateLimitError:
-        # Nothing is wrong with this email, so it must not use up one of its attempts.
-        # The next email would hit the same limit, so the caller stops the whole run.
-        raise
-    except Exception as e:
-        failure = record_failure(session, email_row.id)
-        print(f"Email {email_row.id} failed (attempt {failure.retry_count}): {type(e).__name__}")
-        return
+    extraction_row = reuse_extraction(session, email_row)
+    if extraction_row:
+        print(f"Email {email_row.id} reused: same email already read for another account")
+    else:
+        try:
+            result = workflow.invoke({"raw_email": raw_email})
+        except groq.RateLimitError:
+            # Nothing is wrong with this email, so it must not use up one of its attempts.
+            # The next email would hit the same limit, so the caller stops this user's run.
+            raise
+        except Exception as e:
+            failure = record_failure(session, email_row.id)
+            print(f"Email {email_row.id} failed (attempt {failure.retry_count}): {type(e).__name__}")
+            return
+        extraction_row = save_extraction_result(session, email_row.id, result)
+        print(f"Email {email_row.id} saved: {extraction_row.processing_status}")
 
-    extraction_row = save_extraction_result(session, email_row.id, result)
-    print(f"Email {email_row.id} saved: {extraction_row.processing_status}")
     try:
         notify_if_verified(session, user, extraction_row, email_row)
     except Exception as e:
@@ -112,18 +117,16 @@ def run_pipeline() -> int:
 
 def process_all_users() -> int:
     skipped = 0
-    quota_left = True
     with Session(engine) as session:
         users = session.exec(select(User)).all()
         for user in users:
             # One user's failure (revoked token, Gmail outage) must not stop the others.
             try:
-                if quota_left:
-                    process_user(session, user)
+                process_user(session, user)
             except groq.RateLimitError:
+                # Only this user stops: the next one may still get free copies of emails read already.
                 session.rollback()
-                quota_left = False
-                print("LLM limit reached. Stopping here; the next run continues with the remaining emails.")
+                print(f"LLM limit reached for user {user.id}; the next run continues with the remaining emails.")
             except Exception as e:
                 session.rollback()
                 skipped += 1

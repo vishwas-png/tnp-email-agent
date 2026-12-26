@@ -449,10 +449,31 @@ TNP sends the same email to many students, and we pay for the LLM once per stude
 A rate limit counted as a failed attempt. After 3 attempts an email becomes `failed_error` and is never tried again. So a few runs without quota would have lost good emails for ever.
 
 ### The fix
-- A rate limit stops the run. The email keeps its attempts and waits for the next run.
+- A rate limit stops that user's run. The email keeps its attempts and waits for the next run.
 - New emails now go before old waiting ones, so a backlog cannot delay today's notices.
 - Lesson: separate "this item is bad" (count it, give up later) from "the service is busy" (pause, blame nothing).
 
 ### Limits
 - The 92 emails keep the one attempt they lost, so they have 2 left.
 - The pipeline and the chatbot share the quota. A backlog can still leave nothing for the chatbot.
+
+---
+
+## Stage 7e — Read each shared email once (2026-12-27)
+
+### What was built
+- `reuse_extraction()` in `crud.py`: before calling the LLM, the pipeline looks for the identical email (same subject, body and time) in another account and copies its verified result. The copy still sends its own notification.
+- Measured on real data: the 50 new emails in both accounts were all identical, so the second account costs nothing.
+
+### Why these designs
+- **Exact match on all three LLM inputs:** same input, so the same answer is valid. One different letter means a fresh LLM call. This is a cache whose key is the full input.
+- **Privacy:** a user only ever gets a result for text that is already in their own inbox.
+- **Only verified results are copied,** so one bad result does not spread. A wrong but verified one does.
+- **No new table or column:** the emails already stored are the cache.
+
+### Effect on scale
+- LLM cost now grows with the number of different emails, not with the number of students. 100 students getting the same notice cost 2 requests, not 200.
+- Storage still grows per user (each has their own email, extraction and vectors). The next step would be one shared notice table with a link per user.
+
+### Next option (not built)
+- One LLM request per email instead of two, by merging classify into extract. It halves the use again, but changes the graph and needs a quality check first.

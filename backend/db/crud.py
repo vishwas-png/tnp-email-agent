@@ -71,6 +71,39 @@ def save_extraction_result(session: Session, email_id: int, result: dict) -> Ext
     return extraction_row
 
 
+# Everything the LLM worked out from the email text. Attempts and dates belong to each copy.
+COPIED_FIELDS = ("category", "deadline", "company_name", "role", "eligibility", "apply_link",
+                 "summary", "action_items", "confidence_score", "processing_status")
+
+
+def reuse_extraction(session: Session, email_row: Email) -> ExtractedInfoDB | None:
+    """TNP sends one email to many students. If another account already has the identical email
+    (same subject, body and time), copies that result instead of asking the LLM again.
+    Safe for privacy: the LLM saw only these three fields, and this user has the same ones."""
+    twin = session.exec(
+        select(ExtractedInfoDB)
+        .join(Email, Email.id == ExtractedInfoDB.email_id)
+        .where(
+            Email.received_at == email_row.received_at,
+            Email.subject == email_row.subject,
+            Email.body == email_row.body,
+            Email.id != email_row.id,
+            ExtractedInfoDB.processing_status == "verified",
+        )
+        .order_by(ExtractedInfoDB.id)
+    ).first()
+    if twin is None:
+        return None
+
+    extraction_row = get_extraction(session, email_row.id) or ExtractedInfoDB(email_id=email_row.id)
+    for name in COPIED_FIELDS:
+        setattr(extraction_row, name, getattr(twin, name))
+    session.add(extraction_row)
+    session.commit()
+    session.refresh(extraction_row)
+    return extraction_row
+
+
 def record_failure(session: Session, email_id: int) -> ExtractedInfoDB:
     # The pipeline raised (LLM error, bad JSON, ...). Count the attempt and give up
     # after MAX_PIPELINE_ATTEMPTS, so a broken email is not retried every 5 minutes forever.
