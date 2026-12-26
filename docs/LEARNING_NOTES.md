@@ -190,3 +190,21 @@ Raw notes written after each build task. Source material for the teaching phase.
 - `gmail_message_id` is still unique globally, not per user.
 - Neon free tier: the database sleeps when idle, so the first request after a pause is slower (cold start of the DB).
 - Tests run on SQLite only; no automated test runs against real Postgres yet.
+
+---
+
+## Stage 5b — Live switch to Neon (2026-12-26)
+
+### What was done
+- `DATABASE_URL` set in `.env`; `alembic upgrade head` created the tables on Neon (Postgres 18); the copy script moved 921 rows (1 user, 458 emails, 458 extractions, 4 push subscriptions).
+- Verified: every column of every row equals the SQLite original, ids are the same, id sequences are past the max id, and the read routes return 200 on Neon.
+- Order: rehearsal on a scratch SQLite file, then a dry run on Neon (insert + rollback), then the real copy in one transaction (all or nothing).
+
+### Bug risk fixed: naive "now" in queries
+- `crud.py` compared `timestamptz` columns with a datetime that had no timezone. Postgres reads such a value in the *session* timezone. Neon uses GMT, so results were right, but only by luck. On a server set to IST they would be 5.5 hours off.
+- Fix: pass an aware UTC datetime. The session timezone no longer matters.
+
+### Limits
+- API calls took about 0.6 to 2.2 s from the laptop (one small sample, not a benchmark). Each query is a network round trip, and `/stats` makes three counts plus the user lookup. Combining the counts into one query would help.
+- Email bodies are plain text on Neon's servers. Only the Google tokens are encrypted by our app.
+- `tnp_agent.db` is kept as a backup from the switch. It does not receive new data, so going back would lose anything saved after it.

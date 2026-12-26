@@ -112,7 +112,7 @@ def get_verified_notices(session: Session, user_id: int, limit: int = 20, offset
 
     if sort == "deadline":
         # Upcoming deadlines first (soonest on top), then everything else, newest first.
-        now = datetime.now(timezone.utc).replace(tzinfo=None)  # DB stores naive UTC
+        now = datetime.now(timezone.utc)  # aware, so Postgres does not guess the timezone
         is_upcoming = case((ExtractedInfoDB.deadline >= now, 0), else_=1)
         upcoming_deadline = case((ExtractedInfoDB.deadline >= now, ExtractedInfoDB.deadline), else_=None)
         statement = statement.order_by(is_upcoming, upcoming_deadline, Email.received_at.desc())
@@ -124,7 +124,7 @@ def get_verified_notices(session: Session, user_id: int, limit: int = 20, offset
 
 
 def get_notice_stats(session: Session, user_id: int) -> dict:
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    now = datetime.now(timezone.utc)
     week_ago, week_ahead = now - timedelta(days=7), now + timedelta(days=7)
 
     def count(*conditions):
