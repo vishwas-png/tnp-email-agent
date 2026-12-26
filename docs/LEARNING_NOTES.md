@@ -205,6 +205,6 @@ Raw notes written after each build task. Source material for the teaching phase.
 - Fix: pass an aware UTC datetime. The session timezone no longer matters.
 
 ### Limits
-- API calls took about 0.6 to 2.2 s from the laptop (one small sample, not a benchmark). Each query is a network round trip, and `/stats` makes three counts plus the user lookup. Combining the counts into one query would help.
+- API calls took about 0.6 to 4.4 s from the laptop (two small samples, not a benchmark). Each query is a network round trip, and `/stats` makes three counts plus the user lookup. Combining the counts into one query would help.
 - Email bodies are plain text on Neon's servers. Only the Google tokens are encrypted by our app.
 - `tnp_agent.db` is kept as a backup from the switch. It does not receive new data, so going back would lose anything saved after it.
