@@ -18,9 +18,28 @@ export function getPermission() {
   return notificationsSupported() ? Notification.permission : "unsupported";
 }
 
+// Shared promise: two calls at once (React StrictMode runs effects twice in development)
+// would both try to insert the same device, and the second would fail.
+let saving = null;
+
+export function subscribeAndSave() {
+  saving ??= subscribeThisDevice().finally(() => {
+    saving = null;
+  });
+  return saving;
+}
+
+// The browser's own messages are vague, so name the step that failed.
+export function pushErrorText(error) {
+  console.error("Push setup failed:", error);
+  if (error.name === "AbortError") return "Your browser could not reach its push service. Check browser settings, VPN or firewall.";
+  if (error.name === "NotAllowedError") return "Notifications are blocked for this site or browser.";
+  return `Could not register this device: ${error.message}`;
+}
+
 // Reuses this browser's existing subscription if there is one. The backend
 // upserts by endpoint, so calling this on every visit is safe.
-export async function subscribeAndSave() {
+async function subscribeThisDevice() {
   const registration = await navigator.serviceWorker.ready;
   const subscription =
     (await registration.pushManager.getSubscription()) ||

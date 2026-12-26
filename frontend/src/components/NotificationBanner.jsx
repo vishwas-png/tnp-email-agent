@@ -3,7 +3,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import { BellOff, BellRing, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { alreadyAsked, enableNotifications, getPermission, markAsked, subscribeAndSave } from "@/push";
+import { alreadyAsked, enableNotifications, getPermission, markAsked, pushErrorText, subscribeAndSave } from "@/push";
 
 function NotificationBanner() {
   const [permission, setPermission] = useState(getPermission);
@@ -15,8 +15,8 @@ function NotificationBanner() {
       const result = await enableNotifications();
       setPermission(result);
       if (result === "granted") toast.success("Notifications are on for this device");
-    } catch {
-      toast.error("Could not turn on notifications. Please try again.");
+    } catch (error) {
+      toast.error(pushErrorText(error));
     } finally {
       setBusy(false);
     }
@@ -26,14 +26,17 @@ function NotificationBanner() {
     const current = getPermission();
     if (current === "granted") {
       // Keep the backend's copy of this device's subscription in sync.
-      subscribeAndSave().catch(() => toast.error("Could not register this device for notifications."));
+      subscribeAndSave().catch((error) => toast.error(pushErrorText(error)));
     } else if (current === "default" && !alreadyAsked()) {
       // Ask once, right after the first login. Some browsers ignore prompts that are
       // not caused by a click; the banner button is the fallback.
       markAsked();
       enableNotifications()
         .then(setPermission)
-        .catch(() => setPermission(getPermission()));
+        .catch((error) => {
+          setPermission(getPermission());
+          toast.error(pushErrorText(error));
+        });
     }
   }, []);
 
