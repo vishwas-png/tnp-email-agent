@@ -12,6 +12,7 @@ from backend.db.crud import verified_notices_query
 from backend.db.models import Email, ExtractedInfoDB, NoticeChunk
 from backend.rag import embedder
 from backend.rag.chunking import thread_key
+from backend.timeutils import as_utc
 
 CANDIDATES = 40         # chunks taken from each search before merging
 RRF_K = 60              # standard constant for reciprocal rank fusion
@@ -47,7 +48,8 @@ class Hit:
 @dataclass
 class SearchResult:
     hits: list[Hit]
-    total: int | None = None    # all matching threads; only known when there is no search text
+    total: int | None = None    # all matches; only known when there is no search text
+    without_deadline: int = 0   # threads a deadline filter could not judge
 
 
 def escape_like(value: str) -> str:
@@ -77,17 +79,35 @@ def filter_conditions(filters: SearchFilters) -> list:
 
 def list_matching(session: Session, user_id: int, filters: SearchFilters, k: int) -> SearchResult:
     """No search text ("which internships are open"): a plain filter query, not a similarity guess."""
-    statement = verified_notices_query(user_id).where(*filter_conditions(filters))
-    rows = session.exec(statement.order_by(Email.received_at.desc(), Email.id.desc())).all()
+    by_deadline = bool(filters.deadline_from or filters.deadline_to)
+    # Deadlines are checked below, after finding each thread's newest one. Checking them in SQL
+    # would match the first email's old date even when a later reply extended it.
+    other_filters = filters.model_copy(update={"deadline_from": None, "deadline_to": None})
+    rows = session.exec(
+        verified_notices_query(user_id).where(*filter_conditions(other_filters))
+        .order_by(Email.received_at.desc(), Email.id.desc())
+    ).all()
 
-    if not filters.company:     # for one company every update matters; otherwise newest per thread
+    without_deadline = 0
+    if by_deadline or not filters.company:  # for one company every update matters
         newest = {}
         for email, extraction in rows:
-            newest.setdefault(thread_key(email.subject), (email, extraction))
+            key = thread_key(email.subject)
+            if key not in newest or (by_deadline and newest[key][1].deadline is None and extraction.deadline):
+                newest[key] = (email, extraction)
         rows = list(newest.values())
-    if filters.deadline_from or filters.deadline_to:
-        rows = sorted(rows, key=lambda row: row[1].deadline)
-    return SearchResult([Hit(e, x, passages=[e.body or ""]) for e, x in rows[:k]], total=len(rows))
+    if by_deadline:
+        without_deadline = sum(extraction.deadline is None for _, extraction in rows)
+        low, high = as_utc(filters.deadline_from), as_utc(filters.deadline_to)
+        rows = [
+            (email, extraction) for email, extraction in rows
+            if (deadline := as_utc(extraction.deadline))
+            and (low is None or deadline >= low) and (high is None or deadline <= high)
+        ]
+        rows.sort(key=lambda row: row[1].deadline)
+    # One company's updates need the full text: a summary can lose "starts at 3:15" or a new date.
+    return SearchResult([Hit(e, x, passages=[e.body or ""] if filters.company else []) for e, x in rows[:k]],
+                        total=len(rows), without_deadline=without_deadline)
 
 
 def vector_candidates(session, user_id, conditions, query):

@@ -1,19 +1,24 @@
 import json
 import os
+from datetime import datetime, timezone
 import secrets
 from typing import Literal
 from fastapi import FastAPI, Depends, Response, Cookie, HTTPException, Query
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from google_auth_oauthlib.flow import Flow
-from pydantic import BaseModel
+import groq
+from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 
 from backend.db.database import get_session
-from backend.db.crud import get_verified_notices, get_notice_stats, get_or_create_user, to_ist
+from backend.db.crud import get_verified_notices, get_notice_stats, get_or_create_user, get_latest_received_at, to_ist
 from backend.db.models import User, PushSubscriptionDB
 from backend.auth.gmail_auth import SCOPES, CREDENTIALS_FILE, get_account_email
 from backend.auth.encrypt import encrypt_token
+from backend.rag.chat import build_prompt, nothing_found, stream_answer
+from backend.rag.planner import make_plan
+from backend.rag.search import search_notices
 from backend.auth.jwt_handler import (
     create_access_token,
     create_refresh_token,
@@ -90,6 +95,20 @@ class SubscriptionData(BaseModel):
     endpoint: str
     p256dh: str
     auth: str
+
+
+class ChatTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(max_length=4000)
+
+
+class ChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=500)
+    history: list[ChatTurn] = Field(default=[], max_length=6)
+
+
+CHAT_TEXT_RESULTS = 8
+CHAT_WIDE_RESULTS = 15      # lists use short summaries; one company's updates are mostly short
 
 
 def notice_to_dict(email, extraction) -> dict:
@@ -226,3 +245,30 @@ def save_subscription(
     session.commit()
 
     return {"status": "subscription saved"}
+
+
+@app.post("/chat")
+def chat(data: ChatRequest, user: User = Depends(get_current_user), session: Session = Depends(get_session)):
+    now = datetime.now(timezone.utc)
+    question = data.message.strip()
+    if not question:
+        raise HTTPException(status_code=422, detail="Message is empty")
+    try:
+        text, filters = make_plan(question, data.history, now)
+    except groq.RateLimitError:
+        raise HTTPException(status_code=429, detail="The AI service is busy. Please try again in a minute.")
+    except groq.APIError:
+        raise HTTPException(status_code=503, detail="The AI service is not available right now.")
+
+    # user.id comes from the login cookie, never from the plan the LLM made.
+    result = search_notices(session, user.id, text, filters,
+                            k=CHAT_WIDE_RESULTS if filters.company or not text else CHAT_TEXT_RESULTS)
+    newest = get_latest_received_at(session, user.id)
+    prompt, sources, fallback = None, [], nothing_found(result, newest, now)
+    if result.hits:
+        prompt, used = build_prompt(question, data.history, result, user.email, now, newest)
+        sources = [{"number": n, **notice_to_dict(h.email, h.extraction)} for n, h in enumerate(used, 1)]
+    session.close()     # do not hold a database connection while the answer streams
+    return StreamingResponse(stream_answer(prompt, sources, fallback, is_list=not text and not filters.company),
+                             media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

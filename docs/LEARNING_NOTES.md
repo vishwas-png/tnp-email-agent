@@ -251,3 +251,43 @@ Raw notes written after each build task. Source material for the teaching phase.
 - Vector and keyword SQL were checked by hand on Neon, not by automated tests. SQLite cannot run them.
 - About 28 emails contain other students' names or email addresses. That text is in Neon and will reach the LLM if retrieved. The pipeline already sends it to Groq.
 - The model needs memory and a download (tens of MB) on the server. This affects hosting.
+
+---
+
+## Stage 6b — `/chat`: planner, grounded answers, streaming (2026-12-26)
+
+### Flow
+```
+question -> planner (LLM call 1) -> SearchFilters -> search (Postgres) -> prompt
+         -> answer (LLM call 2, streamed as SSE) -> cited numbers -> source cards
+```
+- `backend/rag/planner.py`: LLM fills `SearchPlan` (topic, company, category, days). Code turns days into exact IST times and builds the filters.
+- `backend/rag/chat.py`: builds the prompt, hides addresses, streams events `sources`, `token`, `done` or `error`.
+- `backend/api/main.py` `POST /chat`: message up to 500 characters, last 6 turns sent by the browser, nothing saved.
+- `scripts/ask.py`: asks real questions from the terminal and prints the plan.
+
+### Why these designs
+- **Two LLM calls:** "which internships are open" is a filter, not a similarity search. The first call finds that out.
+- **LLM fills fields, code does the rest:** it never writes SQL and never sees or sets `user_id`.
+- **SSE, not WebSocket:** data flows one way. Errors after the 200 status has gone out must be sent as an `error` event.
+- **Planning and search finish before streaming starts,** so rate limits still give a real 429, and no DB connection is held during the stream.
+- **Nothing found = no LLM call:** the reply is fixed text, plus how old the newest notice is and how many notices have no saved deadline.
+- **Prompt injection:** emails sit between random per-request markers, the prompt calls them data, and the model has no tools. This lowers the risk; it does not remove it.
+- **Addresses hidden in code, before trimming:** a prompt rule could be ignored, a regex cannot. Hiding after trimming could leave half an address. The user's own address stays, so "am I shortlisted" can work.
+
+### What real runs showed (fake-LLM tests had all passed)
+- gpt-oss writes citations as full-width brackets, so none matched. Code converts them.
+- Tool-calling mode returned 400 whenever the model chose to reply in words. JSON-schema mode fixed normal questions.
+- Summaries lost "starts at 3:15" for one company, so company questions now use full email text, newest first.
+- The LLM dropped an item from a list. Code now adds back any filter match it did not cite.
+- The planner treated "TNP" as a company and added categories nobody asked for. Both are handled in code.
+- Extended deadlines: date questions now use the newest deadline in each thread, chosen before the date filter.
+
+### Limits
+- Only about 8 different questions were tried on the real LLM. There is no scored answer evaluation yet (planned for the last step).
+- Answers can still miss an update. For Barco it gave the corrected start time but did not mention a later notice with a 15 September schedule.
+- Wrong extractions carry over: one listed "deadline" is really an event date.
+- Newest deadline in a thread wins, even if that email's date is for something else, such as a test.
+- Names and phone numbers are NOT hidden and do reach Groq. Coordinators' phone numbers can appear in answers.
+- An answer takes about 4 to 13 seconds. No per-user limit on questions, so one user can use up the shared Groq quota, which the pipeline also needs.
+- History comes from the browser, so a user can fake it. It only affects their own answers.
