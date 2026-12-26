@@ -1,20 +1,21 @@
 import json
-import os
 from datetime import datetime, timezone
 import secrets
 from typing import Literal
 from fastapi import FastAPI, Depends, Response, Cookie, HTTPException, Query
-from fastapi.responses import RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from google_auth_oauthlib.flow import Flow
 import groq
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 
+from backend.config import API_URL, COOKIE_SECURE, FRONTEND_DIST, FRONTEND_URL, google_client_config
 from backend.db.database import get_session
 from backend.db.crud import get_verified_notices, get_notice_stats, get_or_create_user, get_latest_received_at, to_ist
 from backend.db.models import User, PushSubscriptionDB
-from backend.auth.gmail_auth import SCOPES, CREDENTIALS_FILE, get_account_email
+from backend.api.limits import DailyLimit
+from backend.auth.gmail_auth import SCOPES, get_account_email
 from backend.auth.encrypt import encrypt_token
 from backend.rag.chat import build_prompt, nothing_found, stream_answer
 from backend.rag.planner import make_plan
@@ -30,8 +31,6 @@ from backend.auth.jwt_handler import (
 
 app = FastAPI()
 
-FRONTEND_URL = "http://localhost:5173"
-
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[FRONTEND_URL],
@@ -40,10 +39,8 @@ app.add_middleware(
     allow_credentials=True
 )
 
-REDIRECT_URI = "http://localhost:8000/oauth/callback"
+REDIRECT_URI = f"{API_URL}/oauth/callback"
 
-# Secure cookies are only sent over HTTPS, so this is off for localhost and on in production.
-COOKIE_SECURE = os.getenv("COOKIE_SECURE", "false").lower() == "true"
 OAUTH_STATE_COOKIE = "oauth_state"
 OAUTH_STATE_LIFETIME_SECONDS = 600
 
@@ -83,8 +80,8 @@ def get_current_user(access_token: str = Cookie(None), session: Session = Depend
 
 
 def make_flow():
-    return Flow.from_client_secrets_file(
-        CREDENTIALS_FILE,
+    return Flow.from_client_config(
+        google_client_config(),
         scopes=SCOPES,
         redirect_uri=REDIRECT_URI,
         autogenerate_code_verifier=False
@@ -108,6 +105,7 @@ class ChatRequest(BaseModel):
 
 
 CHAT_TEXT_RESULTS = 8
+chat_limit = DailyLimit(20)     # Groq's free quota is roughly 30 questions a day for everyone together
 CHAT_WIDE_RESULTS = 15      # lists use short summaries; one company's updates are mostly short
 
 
@@ -253,6 +251,8 @@ def chat(data: ChatRequest, user: User = Depends(get_current_user), session: Ses
     question = data.message.strip()
     if not question:
         raise HTTPException(status_code=422, detail="Message is empty")
+    if not chat_limit.allow(user.id):
+        raise HTTPException(status_code=429, detail="You have reached today's question limit. Please try again tomorrow.")
     try:
         text, filters = make_plan(question, data.history, now)
     except groq.RateLimitError:
@@ -272,3 +272,27 @@ def chat(data: ChatRequest, user: User = Depends(get_current_user), session: Ses
     return StreamingResponse(stream_answer(prompt, sources, fallback, is_list=not text and not filters.company),
                              media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@app.get("/healthz")
+def health():
+    # Does not touch the database, so the host's checks do not keep Neon awake.
+    return {"status": "ok"}
+
+
+# Keep this last: it answers every GET that no route above matched.
+@app.get("/{path:path}", include_in_schema=False)
+def website(path: str):
+    """Serves the built website. Page addresses like /dashboard exist only in React,
+    so anything that is not a real file gets index.html."""
+    root = FRONTEND_DIST.resolve()
+    if not (root / "index.html").is_file():
+        raise HTTPException(status_code=404, detail="Not found")     # local development: Vite serves the site
+    file = (root / path).resolve()
+    if file.is_file() and file.is_relative_to(root):    # blocks ../ tricks
+        # Vite puts a content hash in asset names, so those files never change.
+        hashed = path.startswith("assets/")
+        return FileResponse(file, headers={"Cache-Control": "public, max-age=31536000, immutable" if hashed else "no-cache"})
+    if path.startswith("assets/"):
+        raise HTTPException(status_code=404, detail="Not found")
+    return FileResponse(root / "index.html", headers={"Cache-Control": "no-cache"})

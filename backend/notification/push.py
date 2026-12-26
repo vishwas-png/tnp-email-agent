@@ -1,13 +1,9 @@
 import json
-import os
-from dotenv import load_dotenv
+from py_vapid import Vapid
 from pywebpush import webpush, WebPushException
 from sqlmodel import select
+from backend.config import VAPID_CONTACT, vapid_private_key_pem
 from backend.db.models import PushSubscriptionDB
-
-load_dotenv()
-
-VAPID_PRIVATE_KEY_PATH = os.getenv("VAPID_PRIVATE_KEY_PATH")
 
 # 404/410 from the push service means the subscription is gone for good
 # (user revoked permission, cleared site data, or the browser rotated it).
@@ -19,6 +15,10 @@ def send_push_notification(session, user_id, title, body):
         select(PushSubscriptionDB).where(PushSubscriptionDB.user_id == user_id)
     ).all()
 
+    if not subscriptions:
+        return 0
+
+    private_key = Vapid.from_pem(vapid_private_key_pem())
     sent = 0
     for sub in subscriptions:
         subscription_info = {
@@ -30,8 +30,8 @@ def send_push_notification(session, user_id, title, body):
             webpush(
                 subscription_info=subscription_info,
                 data=json.dumps({"title": title, "body": body}),
-                vapid_private_key=VAPID_PRIVATE_KEY_PATH,
-                vapid_claims={"sub": "mailto:you@example.com"},
+                vapid_private_key=private_key,
+                vapid_claims={"sub": VAPID_CONTACT},
             )
             sent += 1
         except WebPushException as e:
@@ -41,7 +41,7 @@ def send_push_notification(session, user_id, title, body):
             else:
                 print(f"Push failed for subscription {sub.id}: HTTP {e.status_code}")
         except Exception as e:
-            print(f"Push failed for subscription {sub.id}: {e}")
+            print(f"Push failed for subscription {sub.id}: {type(e).__name__}")
 
     session.commit()
     return sent

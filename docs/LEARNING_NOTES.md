@@ -378,3 +378,33 @@ Use only free services. Know what breaks first, and what we would pay to fix it.
 - **Check mail less often:** every 30 minutes instead of 5 is 6 times fewer runs, and lets the database sleep. The price is later notifications.
 - **Next steps if usage grows:** a per-user daily limit, a smaller model for the planner, caching repeated questions, and processing a notice once when many students receive the same email (today it is processed once per user).
 - **Budget alerts only warn.** A hard stop needs a spending cap or our own limit.
+
+---
+
+## Stage 7b — Code changes for deployment (2026-12-27)
+
+### What was built
+- `backend/config.py`: one place for everything that differs in production. `PUBLIC_URL` alone sets the redirect address, CORS origin and `Secure` cookies.
+- The API serves the built website (`website()` in `main.py`), so there is one address.
+- `Dockerfile`, `.dockerignore`, `render.yaml`, `.github/workflows/pipeline.yml`, `scripts/run_pipeline.py`. Steps are in `docs/DEPLOY.md`.
+- `pipeline_lock()`: a Postgres advisory lock, so two runs never overlap.
+- 20 chat questions per user per day (`backend/api/limits.py`).
+
+### Why these designs
+- **One address:** login cookies are `SameSite=Lax`. With the site and API on different sites, the browser would not send them on `fetch`. One address avoids `SameSite=None` and CORS.
+- **The pipeline runs outside the web server:** a free server sleeps, so a timer inside it would stop. It also keeps the pipeline out of the 512 MB limit.
+- **Advisory lock, not a "running" flag in a table:** Postgres frees it when the connection dies. A flag would stay "running" forever after a crash.
+- **`.dockerignore` blocks everything and allows a few folders:** a new secret file is safe by default.
+- **The model is downloaded while building,** so waking up needs no download.
+- **`/healthz` does not touch the database,** or the host's checks would keep Neon awake.
+- **Logs show ids and error types only:** a public repo has public job logs. SQL errors hide their values too.
+- **A skipped user makes the job red:** GitHub then emails the owner. Otherwise an expired Google login would fail silently.
+
+### Tested
+- 96 tests. Production mode on the laptop: pages, files, 401, secure cookie, redirect address, model without internet. The lock on real Neon with two connections.
+- **Not tested:** the Docker build, Render, the GitHub job. Memory on Render is an estimate from Windows (about 330 MB).
+
+### Limits
+- The chat limit is in memory: it resets whenever the server restarts or sleeps.
+- Two runs cannot overlap, but a run killed halfway leaves emails for the next run (that path already exists).
+- Two copies of the secrets now exist (Render and GitHub), so a leaked key must be changed in both, plus the laptop.

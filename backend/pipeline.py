@@ -3,7 +3,7 @@ from sqlmodel import Session, select
 
 from backend.gmail.fetch import fetch_tnp_emails
 from backend.graph.graph import workflow
-from backend.db.database import create_db_and_tables, engine
+from backend.db.database import create_db_and_tables, engine, pipeline_lock
 from backend.db.models import User
 from backend.schemas.models import RawEmail
 from backend.db.crud import (
@@ -25,6 +25,8 @@ NOTIFY_WINDOW = timedelta(hours=1)
 PUSH_BODY_MAX_CHARS = 100   # keep lock-screen text short
 
 
+# Logs use ids, never subjects or addresses: on GitHub Actions they are public.
+
 def notify_if_verified(session, user, extraction_row, email_row):
     if extraction_row.processing_status != "verified":
         return False
@@ -45,15 +47,15 @@ def process_email(session, user, email_row, raw_email):
         result = workflow.invoke({"raw_email": raw_email})
     except Exception as e:
         failure = record_failure(session, email_row.id)
-        print(f"Failed ({failure.retry_count}): {raw_email.subject} -> {e}")
+        print(f"Email {email_row.id} failed (attempt {failure.retry_count}): {type(e).__name__}")
         return
 
     extraction_row = save_extraction_result(session, email_row.id, result)
-    print(f"Saved: {raw_email.subject} -> status={extraction_row.processing_status}")
+    print(f"Email {email_row.id} saved: {extraction_row.processing_status}")
     try:
         notify_if_verified(session, user, extraction_row, email_row)
     except Exception as e:
-        print(f"Notify failed for {raw_email.subject}: {e}")
+        print(f"Notify failed for email {email_row.id}: {type(e).__name__}")
 
 
 def process_user(session, user):
@@ -68,7 +70,7 @@ def process_user(session, user):
             body=email_row.body or "",
             received_at=as_utc(email_row.received_at),
         )
-        print(f"Retrying stuck email: {raw_email.subject}")
+        print(f"Retrying stuck email {email_row.id}")
         process_email(session, user, email_row, raw_email)
 
     # Pass 2: new emails since the newest one we have saved (the bookmark).
@@ -90,9 +92,18 @@ def index_for_search(session, user):
         print(f"Search indexing failed, will retry next run: {type(e).__name__}")
 
 
-def run_pipeline():
+def run_pipeline() -> int:
+    """Processes every user once. Returns how many users had to be skipped."""
     create_db_and_tables()
+    with pipeline_lock() as locked:
+        if not locked:
+            print("Another pipeline run is in progress, nothing to do.")
+            return 0
+        return process_all_users()
 
+
+def process_all_users() -> int:
+    skipped = 0
     with Session(engine) as session:
         users = session.exec(select(User)).all()
         for user in users:
@@ -101,5 +112,7 @@ def run_pipeline():
                 process_user(session, user)
             except Exception as e:
                 session.rollback()
-                print(f"Skipping {user.email}: {e}")
+                skipped += 1
+                print(f"Skipping user {user.id}: {type(e).__name__}")
             index_for_search(session, user)
+    return skipped

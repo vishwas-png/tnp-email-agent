@@ -1,0 +1,11 @@
+# Only what the image needs. Everything else, including secrets, stays out.
+*
+!requirements.txt
+!backend
+!frontend
+**/__pycache__
+frontend/node_modules
+frontend/dist
+**/.env*
+**/*.pem
+**/*.db

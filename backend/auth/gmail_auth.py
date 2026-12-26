@@ -9,7 +9,6 @@ from backend.db.models import User
 from backend.auth.encrypt import encrypt_token , decrypt_token
 
 SCOPES = ['https://www.googleapis.com/auth/gmail.readonly']
-CREDENTIALS_FILE = 'credentials.json'
 
 def get_account_email(creds) -> str:
     # The Gmail profile says which account the token belongs to. Works with the

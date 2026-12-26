@@ -8,6 +8,7 @@ os.environ["JWT_SECRET"] = "test-jwt-secret-that-is-at-least-32-bytes"
 os.environ["GROQ_API_KEY"] = "test-groq-key"
 # Never let a test reach the real database (Neon) even if .env sets DATABASE_URL.
 os.environ["DATABASE_URL"] = "sqlite://"
+os.environ["PUBLIC_URL"] = ""
 
 import pytest
 from sqlmodel import SQLModel, Session, create_engine
@@ -54,3 +55,9 @@ def fake_embeddings(monkeypatch):
 
     monkeypatch.setattr(embedder, "embed_texts", fake)
     return seen
+
+
+@pytest.fixture(autouse=True)
+def fresh_chat_limit():
+    from backend.api.main import chat_limit
+    chat_limit.uses.clear()

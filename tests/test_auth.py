@@ -129,7 +129,8 @@ def test_access_token_is_not_accepted_as_refresh_token(client, user):
 
 def test_refresh_is_post_only(client, user):
     client.cookies.set("refresh_token", create_refresh_token(user.email))
-    assert client.get("/refresh-token").status_code == 405
+    response = client.get("/refresh-token")
+    assert response.status_code in (404, 405) and "set-cookie" not in response.headers
     response = client.post("/refresh-token")
     assert response.status_code == 200
     assert response.headers["set-cookie"].startswith("access_token=")
