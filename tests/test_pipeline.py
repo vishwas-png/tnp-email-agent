@@ -123,7 +123,7 @@ def test_stuck_email_recovers_into_a_single_row(session, user, wired, monkeypatc
     assert len(pushes) == 1
 
 
-def test_rate_limit_stops_the_run_without_using_up_attempts(session, engine, user, monkeypatch):
+def test_rate_limit_stops_the_users_run_without_using_up_attempts(session, engine, user, monkeypatch):
     import groq
     import httpx
     make_user(session, "second@example.com")
@@ -144,7 +144,7 @@ def test_rate_limit_stops_the_run_without_using_up_attempts(session, engine, use
     for _ in range(MAX_PIPELINE_ATTEMPTS + 1):
         assert pipeline.process_all_users() == 0
     session.expire_all()
-    assert set(calls) == {"m1", "m2"} and len(calls) == MAX_PIPELINE_ATTEMPTS + 1   # one try per run, one user
+    assert len(calls) == 2 * (MAX_PIPELINE_ATTEMPTS + 1)     # each of the 2 users stops after one try per run
     assert session.exec(select(ExtractedInfoDB)).all() == []    # still waiting, never given up
 
 
