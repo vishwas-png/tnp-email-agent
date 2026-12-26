@@ -21,3 +21,6 @@ venv/
 # Frontend
 node_modules/
 dist/
+
+# Evaluation questions about real notices (the repo is public)
+eval/*.local.json

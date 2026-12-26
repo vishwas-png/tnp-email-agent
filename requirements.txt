@@ -31,3 +31,7 @@ pydantic==2.13.4
 
 # Web Push
 pywebpush==2.5.0
+
+# Chatbot search (embeddings run locally)
+fastembed==0.10.0
+pgvector==0.5.1

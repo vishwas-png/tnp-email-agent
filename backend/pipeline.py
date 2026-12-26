@@ -17,6 +17,7 @@ from backend.db.crud import (
 from backend.timeutils import as_utc, to_ist
 from backend.notification.push import send_push_notification
 from backend.auth.gmail_auth import get_gmail_service
+from backend.rag.index import embed_missing
 
 # Only notify about emails that arrived recently. Stops a first sync, or a run
 # after the scheduler was down, from sending a burst of old notifications.
@@ -79,6 +80,16 @@ def process_user(session, user):
         process_email(session, user, email_row, raw_email)
 
 
+def index_for_search(session, user):
+    # Search is an extra: if embedding fails, the notice is already saved and notified.
+    # Notices without vectors are picked up again on the next run.
+    try:
+        embed_missing(session, user.id)
+    except Exception as e:
+        session.rollback()
+        print(f"Search indexing failed, will retry next run: {type(e).__name__}")
+
+
 def run_pipeline():
     create_db_and_tables()
 
@@ -91,3 +102,4 @@ def run_pipeline():
             except Exception as e:
                 session.rollback()
                 print(f"Skipping {user.email}: {e}")
+            index_for_search(session, user)

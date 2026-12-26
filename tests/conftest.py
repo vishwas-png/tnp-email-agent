@@ -40,3 +40,17 @@ def make_user(session, email):
 @pytest.fixture
 def user(session):
     return make_user(session, "student@example.com")
+
+
+@pytest.fixture(autouse=True)
+def fake_embeddings(monkeypatch):
+    # Tests must never download or run the real model. Returns the texts it was given.
+    from backend.rag import embedder
+    seen = []
+
+    def fake(texts):
+        seen.extend(texts)
+        return [[1.0] + [0.0] * (embedder.EMBEDDING_DIM - 1) for _ in texts]
+
+    monkeypatch.setattr(embedder, "embed_texts", fake)
+    return seen

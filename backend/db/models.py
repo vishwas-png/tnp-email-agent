@@ -1,5 +1,6 @@
 from sqlmodel import SQLModel, Field
-from sqlalchemy import Column, DateTime
+from sqlalchemy import Column, DateTime, UniqueConstraint
+from pgvector.sqlalchemy import Vector
 from typing import Optional
 from datetime import datetime, timezone
 
@@ -44,6 +45,20 @@ class ExtractedInfoDB(SQLModel, table=True):
         default_factory=lambda: datetime.now(timezone.utc),
         sa_column=Column(DateTime(timezone=True), nullable=False),
     )
+
+
+class NoticeChunk(SQLModel, table=True):
+    # A searchable piece of one notice. Derived data: it can always be rebuilt from Email.
+    # There is no user_id here; ownership comes from the email, so it cannot disagree.
+    __tablename__ = "notice_chunk"
+    __table_args__ = (UniqueConstraint("email_id", "chunk_index"),)
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    email_id: int = Field(foreign_key="email.id", ondelete="CASCADE")
+    chunk_index: int
+    content: str
+    embedding: list[float] = Field(sa_column=Column(Vector(384), nullable=False))  # size of bge-small
+    model: str      # vectors from different models cannot be compared
 
 
 class PushSubscriptionDB(SQLModel, table=True):

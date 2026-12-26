@@ -208,3 +208,46 @@ Raw notes written after each build task. Source material for the teaching phase.
 - API calls took about 0.6 to 4.4 s from the laptop (two small samples, not a benchmark). Each query is a network round trip, and `/stats` makes three counts plus the user lookup. Combining the counts into one query would help.
 - Email bodies are plain text on Neon's servers. Only the Google tokens are encrypted by our app.
 - `tnp_agent.db` is kept as a backup from the switch. It does not receive new data, so going back would lose anything saved after it.
+
+---
+
+## Stage 6a — Chatbot search: embeddings + hybrid retrieval (2026-12-26)
+
+### What was built
+- Table `notice_chunk` (migration `b41c7d2f9a10`, enables pgvector): text piece, 384-number vector, model name. No `user_id` column; ownership comes from the email, so the two can never disagree. Deleting an email deletes its chunks (cascade).
+- `backend/rag/embedder.py`: `bge-small-en-v1.5` through FastEmbed (ONNX), on our own machine. Loaded on first use.
+- `backend/rag/chunking.py`: 800-character pieces, 100 overlap. Every piece starts with subject, company and role.
+- `backend/rag/index.py` `embed_missing()`: embeds verified notices that have no vectors. One function covers new mail, retry after failure, backfill and model change. `run_pipeline()` calls it last; a failure there never blocks saving or notifying.
+- `backend/rag/search.py`: with search text = vector + keyword search merged; without = a plain SQL filter query ("which internships are open").
+- `scripts/embed_notices.py` (backfill) and `scripts/eval_search.py` (measurement).
+
+### Why these designs
+- **Subject in every chunk:** most emails are replies such as "PFA the shortlist". Alone they mean nothing.
+- **Replies are updates, not duplicates:** 456 notices sit in about 127 subjects, but bodies differ (new deadline, venue, shortlist). So we allow 2 results per thread instead of removing repeats. With a company filter there is no cap.
+- **Hybrid search:** vectors catch meaning ("calling pretending to be TNP" finds "fraudulent calls"); keywords catch exact rare words (a city, a company).
+- **Reciprocal rank fusion:** adds 1/(60+position) from each list. Cosine and keyword scores are on different scales, so positions are compared, not scores.
+- **No vector index:** 684 rows. An exact scan is fast and never misses. HNSW is approximate; worth it at tens of thousands of rows.
+- **`user_id` is a function argument, not a filter field:** the LLM will fill `SearchFilters`, so it cannot ask for another user's data.
+
+### Measured (25 answerable questions, labelled before seeing any results)
+| Search | right notice first | in top 8 | recall@8 |
+|---|---|---|---|
+| vector only | 0.80 | 0.92 | 0.82 |
+| keyword only | 0.64 | 0.96 | 0.85 |
+| hybrid | 0.80 | 0.96 | 0.88 |
+
+### What went wrong and was fixed
+- **First hybrid was worse than vector alone** (0.56 vs 0.84 right notice first). Postgres `ts_rank` has no IDF, so "students" counted as much as "Jhansi". Now each matched word scores log(total / notices containing it).
+- **Silent truncation:** with 1200-character chunks, 7 went over the model's 512-token limit and lost their ends. The tokenizer hides this because it truncates before counting. Shortlists use about 1.9 characters per token, normal text about 4. Now the longest chunk is 465 tokens.
+
+### Limits
+- 25 questions is small: one question is 4 points. Hybrid beats vector on "in top 8" by exactly one question. One person wrote and labelled them, and the IDF fix was chosen after seeing results on the same set.
+- **Similarity cannot detect "no answer".** An unrelated question about Google scored 0.73, higher than some correct matches. So a cut-off will not work; the answering LLM must decide "I don't have that".
+- Still missed: "work from home or remote roles".
+- Saved categories are often wrong, so the internship/placement filter also looks at the subject line. This can let extra notices in.
+- A thread is guessed from the subject, because Gmail's thread id is not stored.
+- If a deadline was extended, the old email still holds the old date. Date questions use the newest *matching* email, which can be the outdated one.
+- Notices that failed validation are not searchable (2 today), the same as on the dashboard.
+- Vector and keyword SQL were checked by hand on Neon, not by automated tests. SQLite cannot run them.
+- About 28 emails contain other students' names or email addresses. That text is in Neon and will reach the LLM if retrieved. The pipeline already sends it to Groq.
+- The model needs memory and a download (tens of MB) on the server. This affects hosting.

@@ -1,0 +1,28 @@
+[
+  {
+    "type": "fuzzy",
+    "question": "Which role is based in Pune?",
+    "expect": [
+      1
+    ]
+  },
+  {
+    "type": "date",
+    "question": "Which internships close this week?",
+    "expect": [
+      2
+    ],
+    "match": "thread",
+    "query": "",
+    "filters": {
+      "category": "internship",
+      "deadline_from": "2026-01-05T00:00:00+05:30",
+      "deadline_to": "2026-01-11T23:59:00+05:30"
+    }
+  },
+  {
+    "type": "none",
+    "question": "What is the hostel mess fee?",
+    "expect": []
+  }
+]
