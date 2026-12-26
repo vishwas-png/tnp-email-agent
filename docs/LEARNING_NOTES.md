@@ -349,3 +349,32 @@ question -> planner (LLM call 1) -> SearchFilters -> search (Postgres) -> prompt
 - 21 questions written by one person, some already used while building. This is a smoke test, not proof of accuracy.
 - The address test still lists other students' names, only the addresses are hidden.
 - The second Google account can log in and sees 0 notices of the first one. Fetching mail for it has not been tested.
+
+---
+
+## Stage 7a — Hosting: what is free, and what we would pay for (2026-12-27)
+
+Nothing is deployed yet. This is the cost thinking. Prices come mostly from third-party pages read in December 2026; check the official pages before quoting them.
+
+### Rule
+Use only free services. Know what breaks first, and what we would pay to fix it.
+
+### What we would pay for, and when
+| Free limit we hit | Sign that it is time | Paid step | Rough price |
+|---|---|---|---|
+| Web server sleeps, 512 MB memory | Slow first visit, out-of-memory restarts | Always-on server; more memory costs more | about $7 a month for always-on with 512 MB (Render) |
+| Groq daily tokens | "AI service is busy" errors | Pay per token | about $0.15 in / $0.60 out per million tokens |
+| Google login limited to listed test users | Real users outside the list | Google verification plus a yearly security review | not priced; the biggest barrier, not the server |
+
+### Example: chat cost per question
+- About 6,500 tokens in and 500 out (an estimate, not measured): 6,500 x $0.15/M + 500 x $0.60/M = about **$0.0013**.
+- 100 users x 5 questions a day x 30 days = 15,000 questions = about **$20 a month**. So the LLM, not the server, becomes the main cost.
+
+### How we would keep costs down
+- **Embeddings run on our own machine:** no cost per email or per question.
+- **No separate vector database:** pgvector lives in the Postgres we already have.
+- **Fixed limits per question:** at most 9,000 characters of notices and 1,200 output tokens.
+- **No LLM answer call when the search finds nothing.**
+- **Check mail less often:** every 30 minutes instead of 5 is 6 times fewer runs, and lets the database sleep. The price is later notifications.
+- **Next steps if usage grows:** a per-user daily limit, a smaller model for the planner, caching repeated questions, and processing a notice once when many students receive the same email (today it is processed once per user).
+- **Budget alerts only warn.** A hard stop needs a spending cap or our own limit.
