@@ -12,6 +12,10 @@ def clean_subject(subject: str | None) -> str:
     return re.sub(r"\s+", " ", REPLY_PREFIX.sub("", subject or "")).strip()
 
 
+def is_reply(subject: str | None) -> bool:
+    return bool(REPLY_PREFIX.match(subject or ""))
+
+
 def thread_key(subject: str | None) -> str:
     # Gmail's thread id is not stored, so "same subject without Re:" stands in for it.
     return clean_subject(subject).lower()

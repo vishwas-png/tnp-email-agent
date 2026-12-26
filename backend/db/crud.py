@@ -3,6 +3,7 @@ from sqlalchemy import case
 from backend.db.models import User, Email, ExtractedInfoDB
 import json
 from datetime import datetime, timedelta, timezone
+from backend.rag.chunking import is_reply, thread_key
 from backend.timeutils import as_utc, to_ist  # to_ist is re-exported for the API
 
 # Statuses that end processing. Anything else (no row, or "error") is retried.
@@ -142,6 +143,21 @@ def get_latest_received_at(session: Session, user_id: int) -> datetime | None:
     statement = select(func.max(Email.received_at)).where(Email.user_id == user_id)
     result = session.exec(statement).first()
     return as_utc(result)
+
+
+def threads_to_ask_about(session: Session, user_id: int, since: datetime) -> set[str]:
+    """Newest email of each recent thread where only replies are saved, not the original.
+    Returns Gmail ids. One per thread, so the user is asked once and not on every reply."""
+    rows = session.exec(
+        select(Email.gmail_message_id, Email.subject, Email.received_at)
+        .where(Email.user_id == user_id).order_by(Email.received_at, Email.id)
+    ).all()
+    has_original = {thread_key(subject) for _, subject, _ in rows if not is_reply(subject)}
+    newest = {thread_key(subject): (message_id, received_at) for message_id, subject, received_at in rows}
+    return {
+        message_id for key, (message_id, received_at) in newest.items()
+        if key and key not in has_original and as_utc(received_at) >= since
+    }
 
 
 def get_stuck_emails(session: Session, user_id: int) -> list[Email]:

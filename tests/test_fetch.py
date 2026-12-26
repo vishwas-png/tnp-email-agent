@@ -1,6 +1,9 @@
 import base64
+from datetime import datetime, timedelta, timezone
 from backend.gmail import fetch
-from backend.gmail.fetch import strip_quoted_reply, fetch_tnp_emails
+from backend.gmail.fetch import strip_quoted_reply, fetch_older_emails, fetch_tnp_emails
+
+NOW = datetime(2026, 10, 10, tzinfo=timezone.utc)
 
 
 def b64(text):
@@ -84,14 +87,22 @@ def test_fetch_cap_keeps_the_oldest_so_the_bookmark_skips_nothing(monkeypatch):
     assert [e.gmail_message_id for e in fetch_tnp_emails(gmail)] == ["m1", "m2"]
 
 
-def test_query_uses_initial_window_then_bookmark():
-    from datetime import datetime, timezone
-    bookmark = datetime(2026, 10, 1, tzinfo=timezone.utc)
+def test_query_never_looks_back_further_than_the_window(monkeypatch):
+    class FixedNow(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW
+
+    monkeypatch.setattr(fetch, "datetime", FixedNow)
+    bookmark = NOW - timedelta(days=1)
     gmail = FakeGmail([])
     fetch_tnp_emails(gmail)
     fetch_tnp_emails(gmail, after=bookmark)
-    assert "newer_than:30d" in gmail.queries[0]
-    assert f"after:{int(bookmark.timestamp())}" in gmail.queries[1]
+    fetch_tnp_emails(gmail, after=NOW - timedelta(days=90))
+    window = f"after:{int((NOW - timedelta(days=21)).timestamp())}"
+    assert window in gmail.queries[0]                                   # new user
+    assert f"after:{int(bookmark.timestamp())}" in gmail.queries[1]     # normal run
+    assert window in gmail.queries[2]                                   # long break
 
 
 def test_single_part_html_is_stripped_to_text():
@@ -106,3 +117,26 @@ def test_minus_zero_date_becomes_timezone_aware():
     ])
     emails = fetch_tnp_emails(gmail)
     assert all(e.received_at.tzinfo is not None for e in emails)
+
+
+def with_subject(msg, subject):
+    msg["payload"]["headers"][0]["value"] = subject
+    return msg
+
+
+def test_older_emails_match_the_whole_heading_and_skip_saved_ones():
+    gmail = FakeGmail([
+        with_subject(message("saved", 4), "Re: Acme | SDE"),
+        with_subject(message("longer", 3), "Acme | SDE | Second drive"),
+        with_subject(message("reply", 2), "Re: Acme | SDE"),
+        with_subject(message("original", 1), "Acme | SDE"),
+    ])
+    found = fetch_older_emails(gmail, 'Re: Acme | SDE', known_ids={"saved"})
+    assert [e.gmail_message_id for e in found] == ["original", "reply"]
+
+
+def test_subject_cannot_change_the_gmail_query():
+    gmail = FakeGmail([])
+    fetch_older_emails(gmail, 'Re: Acme" OR from:bank', known_ids=set())
+    assert gmail.queries == ['from:tnpcell@nsitonline.in subject:"Acme OR from bank"']
+    assert fetch_older_emails(gmail, "Re: ", known_ids=set()) == [] and len(gmail.queries) == 1

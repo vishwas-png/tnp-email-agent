@@ -1,10 +1,11 @@
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import secrets
 from typing import Literal
 from fastapi import FastAPI, Depends, Response, Cookie, HTTPException, Query
 from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
+from google.auth.exceptions import RefreshError
 from google_auth_oauthlib.flow import Flow
 import groq
 from pydantic import BaseModel, Field
@@ -12,11 +13,12 @@ from sqlmodel import Session, select
 
 from backend.config import API_URL, COOKIE_SECURE, FRONTEND_DIST, FRONTEND_URL, google_client_config
 from backend.db.database import get_session
-from backend.db.crud import get_verified_notices, get_notice_stats, get_or_create_user, get_latest_received_at, to_ist
-from backend.db.models import User, PushSubscriptionDB
+from backend.db.crud import get_verified_notices, get_notice_stats, get_or_create_user, get_latest_received_at, save_email, threads_to_ask_about, to_ist
+from backend.db.models import Email, User, PushSubscriptionDB
 from backend.api.limits import DailyLimit
-from backend.auth.gmail_auth import SCOPES, get_account_email
+from backend.auth.gmail_auth import SCOPES, get_account_email, get_gmail_service
 from backend.auth.encrypt import encrypt_token
+from backend.gmail.fetch import SYNC_WINDOW_DAYS, fetch_older_emails
 from backend.rag.chat import build_prompt, nothing_found, stream_answer
 from backend.rag.planner import make_plan
 from backend.rag.search import search_notices
@@ -138,10 +140,38 @@ def read_notices(
     # Ask for one extra row: if it comes back, there is another page.
     rows = get_verified_notices(session, user.id, limit=limit + 1, offset=offset,
                                 category=category, q=q.strip() if q else None, sort=sort)
+    ask = threads_to_ask_about(session, user.id, since=datetime.now(timezone.utc) - timedelta(days=SYNC_WINDOW_DAYS))
     return {
-        "items": [notice_to_dict(email, extraction) for email, extraction in rows[:limit]],
+        "items": [
+            {**notice_to_dict(email, extraction), "older_missing": email.gmail_message_id in ask}
+            for email, extraction in rows[:limit]
+        ],
         "has_more": len(rows) > limit,
     }
+
+
+@app.post("/notices/{gmail_message_id}/older")
+def load_older_emails(gmail_message_id: str, user: User = Depends(get_current_user),
+                      session: Session = Depends(get_session)):
+    """Saves earlier emails with the same heading. It does not call the LLM: a saved email without
+    an extraction is exactly what the pipeline's "stuck emails" pass picks up on its next run."""
+    notice = session.exec(
+        select(Email).where(Email.gmail_message_id == gmail_message_id, Email.user_id == user.id)
+    ).first()
+    if notice is None:
+        raise HTTPException(status_code=404, detail="Notice not found")
+
+    known = set(session.exec(select(Email.gmail_message_id).where(Email.user_id == user.id)).all())
+    try:
+        older = fetch_older_emails(get_gmail_service(user.email), notice.subject, known)
+    except (RefreshError, ValueError):
+        raise HTTPException(status_code=409, detail="Gmail access has expired. Please log out and log in again.")
+    except Exception as e:
+        print(f"Loading older emails failed: {type(e).__name__}")
+        raise HTTPException(status_code=502, detail="Could not reach Gmail. Please try again.")
+    for raw_email in older:
+        save_email(session, raw_email, user_id=user.id)
+    return {"found": len(older)}
 
 
 @app.get("/stats")

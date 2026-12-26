@@ -408,3 +408,30 @@ Use only free services. Know what breaks first, and what we would pay to fix it.
 - The chat limit is in memory: it resets whenever the server restarts or sleeps.
 - Two runs cannot overlap, but a run killed halfway leaves emails for the next run (that path already exists).
 - Two copies of the secrets now exist (Render and GitHub), so a leaked key must be changed in both, plus the laptop.
+
+---
+
+## Stage 7c — Which emails to read: 21-day window + load earlier emails on request (2026-12-27)
+
+### The problem
+A new account does not need months of expired notices. Reading them costs LLM quota. But we cannot skip "expired" emails, because the deadline is inside the text and finding it means reading the email.
+
+### What was built
+- **21-day window** (`SYNC_WINDOW_DAYS`), checked by Gmail's own search, so older emails are never downloaded. It covers new accounts and long breaks.
+- **Asking the user:** when only replies of a recent topic are saved, its newest card asks "Load the earlier emails?". Yes calls `POST /notices/{id}/older`, which searches Gmail by the full heading with no date limit.
+- That route makes no LLM call. It saves the emails, and the pipeline's existing "stuck emails" pass processes them on its next run.
+
+### Why these designs
+- **21 days, not 7:** 237 of 238 saved deadlines fell within 7 days of the email, but one recruitment process (test, interview, result) can last 2-3 weeks.
+- **Ask instead of always fetching:** most old mail is never needed, so the user decides when to spend quota.
+- **Reusing the stuck-emails pass:** no new queue and no new status. The web server also stays light (512 MB on the free plan).
+- **Heading as the thread id:** Gmail's thread id is not stored. Only words go into the Gmail query, so a strange subject cannot add search operators.
+
+### Limits
+- Loaded emails appear after the next pipeline run, not at once.
+- After a break of more than 21 days, the emails in between are skipped unless the user loads them by topic.
+- A related email with a different heading is not found. "No thanks" is remembered per browser, not per account.
+- At most 30 earlier emails per request.
+
+### Future idea: read each email once for everyone
+TNP sends the same email to many students, and we pay for the LLM once per student. Sharing one extraction between users (matched by the email's Message-ID header) would cut that cost. It needs care: only share when the content is truly the same, never share personal emails.

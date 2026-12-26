@@ -1,5 +1,5 @@
-import { QueryClient, keepPreviousData, useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { AuthError, apiFetch } from "@/api";
+import { QueryClient, keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { AuthError, apiFetch, postJson } from "@/api";
 
 export const PAGE_SIZE = 12;
 
@@ -35,6 +35,14 @@ export function useUpcomingDeadlines(limit = 4) {
     queryKey: ["notices", "upcoming", limit],
     queryFn: () => apiFetch(noticesUrl({ sort: "deadline", limit, offset: 0 })),
     select: (data) => data.items.filter((n) => n.deadline && new Date(n.deadline) > new Date()),
+  });
+}
+
+export function useLoadOlder(gmailMessageId) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: () => postJson(`/notices/${encodeURIComponent(gmailMessageId)}/older`, {}),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["notices"] }),
   });
 }
 

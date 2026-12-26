@@ -2,6 +2,7 @@ import { motion } from "framer-motion";
 import { ArrowUpRight, ListChecks } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import OlderEmailsPrompt from "@/components/OlderEmailsPrompt";
 import { CategoryChip, DeadlineBadge } from "@/components/NoticeBadges";
 import { CATEGORIES, formatDateTime, safeLink, timeAgo } from "@/lib/format";
 
@@ -40,6 +41,8 @@ function NoticeCard({ notice, index = 0 }) {
       )}
 
       <p className="relative mt-3 line-clamp-3 text-sm leading-relaxed text-muted-foreground">{notice.summary}</p>
+
+      {notice.older_missing && <OlderEmailsPrompt gmailMessageId={notice.gmail_message_id} />}
 
       <div className="relative mt-auto flex items-center justify-between gap-3 pt-4 text-xs text-muted-foreground">
         <span className="flex items-center gap-3">

@@ -1,6 +1,7 @@
 import base64
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
+from backend.rag.chunking import clean_subject, thread_key
 from backend.schemas.models import RawEmail
 from backend.timeutils import as_utc
 from bs4 import BeautifulSoup
@@ -8,7 +9,10 @@ import re
 
 TNP_SENDER = 'tnpcell@nsitonline.in'
 MAX_EMAILS_PER_RUN = 50     # caps LLM calls per run; the rest are picked up next run
-INITIAL_SYNC_DAYS = 30      # a brand-new user only gets the last month, not years of mail
+# How far back a run looks, for a new user and after a long break. Most notices expire within
+# days, but one recruitment process can last 2-3 weeks. Older mail is fetched only on request.
+SYNC_WINDOW_DAYS = 21
+MAX_OLDER_EMAILS = 30       # limit for one "load earlier emails" request
 
 # A reply header like "On Mon, 5 Oct 2026 at 10:00, TNP <x> wrote:" on its own line
 # (Gmail sometimes wraps it onto a second line). Everything after it is the quoted thread.
@@ -77,14 +81,34 @@ def list_message_ids(service, query: str) -> list[str]:
             return ids
 
 
-def fetch_tnp_emails(service, after: datetime | None = None) -> list[RawEmail]:
-    query = f'from:{TNP_SENDER}'
-    if after:
-        query += f' after:{int(after.timestamp())}'
-    else:
-        query += f' newer_than:{INITIAL_SYNC_DAYS}d'
+def read_message(service, message_id: str) -> RawEmail:
+    message = service.users().messages().get(userId='me', id=message_id, format='full').execute()
 
-    ids = list_message_ids(service, query)
+    headers = message['payload']['headers']
+    subject = next((h['value'] for h in headers if h['name'] == 'Subject'), 'No Subject')
+    date_str = next((h['value'] for h in headers if h['name'] == 'Date'), None)
+
+    received_at = datetime.now(timezone.utc)  # fallback
+    if date_str:
+        try:
+            # "-0000" dates parse as naive, so normalise to UTC
+            received_at = as_utc(parsedate_to_datetime(date_str))
+        except Exception:
+            pass
+
+    return RawEmail(
+        gmail_message_id=message_id,
+        subject=subject,
+        body=strip_quoted_reply(get_body(message.get('payload', {}))),
+        received_at=received_at,
+    )
+
+
+def fetch_tnp_emails(service, after: datetime | None = None) -> list[RawEmail]:
+    window_start = datetime.now(timezone.utc) - timedelta(days=SYNC_WINDOW_DAYS)
+    start = max(after, window_start) if after else window_start
+
+    ids = list_message_ids(service, f'from:{TNP_SENDER} after:{int(start.timestamp())}')
     if not ids:
         print("No new emails from TNP.")
         return []
@@ -92,29 +116,17 @@ def fetch_tnp_emails(service, after: datetime | None = None) -> list[RawEmail]:
     # Oldest first, and only the oldest MAX_EMAILS_PER_RUN. The caller's bookmark is the
     # newest saved email, so processing newest first would skip the older ones for good.
     ids = list(reversed(ids))[:MAX_EMAILS_PER_RUN]
+    return sorted((read_message(service, i) for i in ids), key=lambda e: e.received_at)
 
-    results = []
-    for message_id in ids:
-        message = service.users().messages().get(userId='me', id=message_id, format='full').execute()
 
-        headers = message['payload']['headers']
-        subject = next((h['value'] for h in headers if h['name'] == 'Subject'), 'No Subject')
-        date_str = next((h['value'] for h in headers if h['name'] == 'Date'), None)
-
-        received_at = datetime.now(timezone.utc)  # fallback
-        if date_str:
-            try:
-                # "-0000" dates parse as naive, so normalise to UTC
-                received_at = as_utc(parsedate_to_datetime(date_str))
-            except Exception:
-                pass
-
-        results.append(RawEmail(
-            gmail_message_id=message_id,
-            subject=subject,
-            body=strip_quoted_reply(get_body(message.get('payload', {}))),
-            received_at=received_at,
-        ))
-
-    results.sort(key=lambda e: e.received_at)
-    return results
+def fetch_older_emails(service, subject: str, known_ids: set[str]) -> list[RawEmail]:
+    """All TNP emails with this heading, however old, that are not saved yet."""
+    # Only words go into the query, so quotes or operators in a subject cannot change its meaning.
+    words = " ".join(re.findall(r"\w+", clean_subject(subject)))
+    if not words:
+        return []
+    ids = [i for i in list_message_ids(service, f'from:{TNP_SENDER} subject:"{words}"') if i not in known_ids]
+    # Oldest ones first: the original announcement has the details that replies leave out.
+    emails = [read_message(service, i) for i in list(reversed(ids))[:MAX_OLDER_EMAILS]]
+    # Gmail also matches longer subjects that contain these words, so compare the full heading.
+    return [e for e in emails if thread_key(e.subject) == thread_key(subject)]
