@@ -193,6 +193,10 @@ def threads_to_ask_about(session: Session, user_id: int, since: datetime) -> set
     }
 
 
+def get_saved_gmail_ids(session: Session, user_id: int) -> set[str]:
+    return set(session.exec(select(Email.gmail_message_id).where(Email.user_id == user_id)).all())
+
+
 def get_stuck_emails(session: Session, user_id: int) -> list[Email]:
     statement = (
         select(Email)
@@ -202,6 +206,6 @@ def get_stuck_emails(session: Session, user_id: int) -> list[Email]:
             (ExtractedInfoDB.id == None) |
             (~ExtractedInfoDB.processing_status.in_(TERMINAL_STATUSES))
         )
-        .order_by(Email.received_at)
+        .order_by(Email.received_at.desc())      # newest first: old deadlines matter least
     )
     return session.exec(statement).all()

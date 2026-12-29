@@ -13,7 +13,7 @@ from sqlmodel import Session, select
 
 from backend.config import API_URL, COOKIE_SECURE, FRONTEND_DIST, FRONTEND_URL, google_client_config
 from backend.db.database import get_session
-from backend.db.crud import get_verified_notices, get_notice_stats, get_or_create_user, get_latest_received_at, save_email, threads_to_ask_about, to_ist
+from backend.db.crud import get_verified_notices, get_notice_stats, get_or_create_user, get_latest_received_at, get_saved_gmail_ids, save_email, threads_to_ask_about, to_ist
 from backend.db.models import Email, User, PushSubscriptionDB
 from backend.api.limits import DailyLimit
 from backend.auth.gmail_auth import SCOPES, get_account_email, get_gmail_service
@@ -161,7 +161,7 @@ def load_older_emails(gmail_message_id: str, user: User = Depends(get_current_us
     if notice is None:
         raise HTTPException(status_code=404, detail="Notice not found")
 
-    known = set(session.exec(select(Email.gmail_message_id).where(Email.user_id == user.id)).all())
+    known = get_saved_gmail_ids(session, user.id)
     try:
         older = fetch_older_emails(get_gmail_service(user.email), notice.subject, known)
     except (RefreshError, ValueError):

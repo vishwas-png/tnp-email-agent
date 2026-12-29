@@ -496,3 +496,24 @@ A rate limit counted as a failed attempt. After 3 attempts an email becomes `fai
 - Both limits raise the same `RateLimitError`. The difference is the `retry-after` header: seconds for the minute limit, much longer for the daily one.
 - Fix: one shared client (`backend/graph/nodes/llm.py`) with 6 retries. The Groq client obeys `retry-after` up to 60 seconds, so it waits out the minute limit and still gives up on the daily one.
 - The job may now take longer, so its time limit went from 25 to 45 minutes. If it is cut off, finished emails are already saved.
+
+---
+
+## Stage 7g — Two bugs found by a third account (2026-12-30)
+
+### 1. The new account stayed empty
+- Accounts share one Groq quota and run in order, so the first account used it up. The new account then stopped at its first unread email and never reached the emails it could copy for free.
+- Fix: when the LLM is unavailable, the run goes on without it. Emails are still saved, and free copies still go through. The LLM is not asked again in that run for that user.
+- Dry run on real data (rolled back): 50 notices after one run, 70 after two, with 0 LLM requests.
+
+### 2. The high-water mark lost emails
+- Old design: "fetch everything after the newest saved email". It is only correct if emails are always saved in order.
+- "Load earlier emails" broke that. It searched by heading and also saved later replies, so the bookmark jumped from 15 to 22 December and hid the emails in between.
+- New design: list the ids of the last 21 days, subtract the saved ids, read what is missing. It costs a few extra list calls, but it repairs gaps by itself.
+- Lesson: a bookmark is a hidden assumption about order. A new feature can break it without touching that code. Comparing sets has no such assumption.
+- Because order no longer matters, the newest emails are now read first, both new and waiting ones. Old deadlines matter least.
+
+### Limits
+- An email that stays unsaved for 21 days leaves the window and is not found any more.
+- The quota is not shared fairly between accounts. It works because most emails are identical and copied.
+- This replaces the "high-water mark" described in earlier stages.

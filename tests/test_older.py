@@ -7,11 +7,10 @@ from sqlmodel import select
 
 from backend.api import main
 from backend.auth.jwt_handler import create_access_token
-from backend.db.crud import get_latest_received_at, get_stuck_emails, threads_to_ask_about
+from backend.db.crud import get_stuck_emails, threads_to_ask_about
 from backend.db.database import get_session
 from backend.db.models import Email
 from backend.schemas.models import RawEmail
-from backend.timeutils import as_utc
 from tests.conftest import make_user
 from tests.test_rag import add_notice
 
@@ -45,7 +44,6 @@ def test_loading_saves_emails_for_the_next_pipeline_run(client, session, user, m
 
     assert client.post("/notices/r1/older").json() == {"found": 1}
     assert [e.gmail_message_id for e in get_stuck_emails(session, user.id)] == ["o1"]
-    assert as_utc(get_latest_received_at(session, user.id)) == NOW      # the bookmark did not move back
     assert client.get("/notices").json()["items"][0]["older_missing"] is False
 
 

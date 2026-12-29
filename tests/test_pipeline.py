@@ -74,7 +74,7 @@ def wired(engine, monkeypatch, pushes):
     monkeypatch.setattr(pipeline, "create_db_and_tables", lambda: None)
     monkeypatch.setattr(pipeline, "get_gmail_service", lambda email: email)
     inbox = {}
-    monkeypatch.setattr(pipeline, "fetch_tnp_emails", lambda service, after=None: inbox.get(service, []))
+    monkeypatch.setattr(pipeline, "fetch_tnp_emails", lambda service, known_ids: inbox.get(service, []))
     return inbox
 
 
@@ -139,12 +139,12 @@ def test_rate_limit_stops_the_users_run_without_using_up_attempts(session, engin
     monkeypatch.setattr(pipeline, "engine", engine)
     monkeypatch.setattr(pipeline, "workflow", LimitedWorkflow())
     monkeypatch.setattr(pipeline, "get_gmail_service", lambda email: None)
-    monkeypatch.setattr(pipeline, "fetch_tnp_emails", lambda service, after=None: [raw("m1", now), raw("m2", now)])
+    monkeypatch.setattr(pipeline, "fetch_tnp_emails", lambda service, known_ids: [raw("m1", now), raw("m2", now)])
 
     for _ in range(MAX_PIPELINE_ATTEMPTS + 1):
         assert pipeline.process_all_users() == 0
     session.expire_all()
-    assert len(calls) == 2 * (MAX_PIPELINE_ATTEMPTS + 1)     # each of the 2 users stops after one try per run
+    assert len(calls) == MAX_PIPELINE_ATTEMPTS + 1     # one try per run, although two emails wait
     assert session.exec(select(ExtractedInfoDB)).all() == []    # still waiting, never given up
 
 
@@ -217,7 +217,7 @@ def test_second_user_still_gets_free_copies_when_the_quota_is_used_up(session, e
     monkeypatch.setattr(pipeline, "engine", engine)
     monkeypatch.setattr(pipeline, "workflow", NoQuota())
     monkeypatch.setattr(pipeline, "get_gmail_service", lambda email: email)
-    monkeypatch.setattr(pipeline, "fetch_tnp_emails", lambda service, after=None: inbox[service])
+    monkeypatch.setattr(pipeline, "fetch_tnp_emails", lambda service, known_ids: inbox[service])
     pipeline.process_all_users()
     session.expire_all()
     copied = session.exec(select(ExtractedInfoDB).join(Email).where(Email.user_id == other.id)).all()
@@ -240,7 +240,7 @@ def test_llm_outage_or_bad_key_costs_no_attempts_and_reports_the_user(session, e
     monkeypatch.setattr(pipeline, "engine", engine)
     monkeypatch.setattr(pipeline, "workflow", Down())
     monkeypatch.setattr(pipeline, "get_gmail_service", lambda email: None)
-    monkeypatch.setattr(pipeline, "fetch_tnp_emails", lambda service, after=None: [raw("m1", now), raw("m2", now)])
+    monkeypatch.setattr(pipeline, "fetch_tnp_emails", lambda service, known_ids: [raw("m1", now), raw("m2", now)])
     assert pipeline.process_all_users() == 1        # the job turns red
     session.expire_all()
     assert session.exec(select(ExtractedInfoDB)).all() == []
@@ -271,3 +271,28 @@ def test_llm_client_waits_out_a_short_limit_but_gives_up_on_a_long_one(monkeypat
         with pytest.raises(groq.RateLimitError):
             client.invoke("hi")
         assert len(calls) == MAX_RETRIES + 1
+
+
+def test_free_copies_after_an_unread_email_still_go_through(session, engine, user, pushes, monkeypatch):
+    import groq
+    import httpx
+    third, now = make_user(session, "third@example.com"), datetime.now(timezone.utc)
+    done = save_email(session, same_email("a", now), user_id=user.id)
+    save_extraction_result(session, done.id, verified_result())
+    calls = []
+
+    class NoQuota:
+        def invoke(self, state):
+            calls.append(1)
+            raise groq.RateLimitError("limit", response=httpx.Response(429, request=httpx.Request("POST", "https://llm")), body=None)
+
+    inbox = [same_email(f"old{i}", now - timedelta(days=3 - i), subject=f"Old {i}") for i in range(2)] + [same_email("c", now)]
+    monkeypatch.setattr(pipeline, "workflow", NoQuota())
+    monkeypatch.setattr(pipeline, "get_gmail_service", lambda email: None)
+    monkeypatch.setattr(pipeline, "fetch_tnp_emails", lambda service, known_ids: inbox)
+    with pytest.raises(groq.RateLimitError):
+        pipeline.process_user(session, third)
+    assert len(calls) == 1      # the LLM is asked once, not once per email
+    assert len(session.exec(select(Email).where(Email.user_id == third.id)).all()) == 3
+    copied = session.exec(select(ExtractedInfoDB).join(Email).where(Email.user_id == third.id)).all()
+    assert [c.processing_status for c in copied] == ["verified"]

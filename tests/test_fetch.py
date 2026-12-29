@@ -75,39 +75,43 @@ def test_strip_handles_header_wrapped_onto_two_lines():
     assert strip_quoted_reply(body) == "Venue changed.\n"
 
 
-def test_fetch_follows_all_pages_and_returns_oldest_first():
+def test_fetch_follows_all_pages_and_returns_newest_first():
     gmail = FakeGmail([message(f"m{d}", d) for d in (5, 4, 3, 2, 1)], page_size=2)
-    emails = fetch_tnp_emails(gmail)
-    assert [e.gmail_message_id for e in emails] == ["m1", "m2", "m3", "m4", "m5"]
+    emails = fetch_tnp_emails(gmail, set())
+    assert [e.gmail_message_id for e in emails] == ["m5", "m4", "m3", "m2", "m1"]
 
 
-def test_fetch_cap_keeps_the_oldest_so_the_bookmark_skips_nothing(monkeypatch):
+def test_emails_older_than_a_saved_one_are_still_found():
+    # m4 was saved out of order. A "newest saved" bookmark would hide m1-m3 for good.
+    gmail = FakeGmail([message(f"m{d}", d) for d in (5, 4, 3, 2, 1)])
+    assert [e.gmail_message_id for e in fetch_tnp_emails(gmail, {"m4"})] == ["m5", "m3", "m2", "m1"]
+
+
+def test_cap_is_finished_by_the_next_runs(monkeypatch):
     monkeypatch.setattr(fetch, "MAX_EMAILS_PER_RUN", 2)
     gmail = FakeGmail([message(f"m{d}", d) for d in (5, 4, 3, 2, 1)])
-    assert [e.gmail_message_id for e in fetch_tnp_emails(gmail)] == ["m1", "m2"]
+    saved, runs = set(), []
+    for _ in range(4):
+        runs.append([e.gmail_message_id for e in fetch_tnp_emails(gmail, saved)])
+        saved.update(runs[-1])
+    assert runs == [["m5", "m4"], ["m3", "m2"], ["m1"], []]
 
 
-def test_query_never_looks_back_further_than_the_window(monkeypatch):
+def test_query_looks_back_exactly_one_window(monkeypatch):
     class FixedNow(datetime):
         @classmethod
         def now(cls, tz=None):
             return NOW
 
     monkeypatch.setattr(fetch, "datetime", FixedNow)
-    bookmark = NOW - timedelta(days=1)
     gmail = FakeGmail([])
-    fetch_tnp_emails(gmail)
-    fetch_tnp_emails(gmail, after=bookmark)
-    fetch_tnp_emails(gmail, after=NOW - timedelta(days=90))
-    window = f"after:{int((NOW - timedelta(days=21)).timestamp())}"
-    assert window in gmail.queries[0]                                   # new user
-    assert f"after:{int(bookmark.timestamp())}" in gmail.queries[1]     # normal run
-    assert window in gmail.queries[2]                                   # long break
+    fetch_tnp_emails(gmail, set())
+    assert gmail.queries[0].endswith(f"after:{int((NOW - timedelta(days=21)).timestamp())}")
 
 
 def test_single_part_html_is_stripped_to_text():
     gmail = FakeGmail([message("m1", 1, body="<p>Apply <b>now</b></p>", mime="text/html")])
-    assert fetch_tnp_emails(gmail)[0].body == "Apply now"
+    assert fetch_tnp_emails(gmail, set())[0].body == "Apply now"
 
 
 def test_minus_zero_date_becomes_timezone_aware():
@@ -115,7 +119,7 @@ def test_minus_zero_date_becomes_timezone_aware():
         message("m1", 1, date="Mon, 01 Oct 2026 10:00:00 -0000"),
         message("m2", 2),
     ])
-    emails = fetch_tnp_emails(gmail)
+    emails = fetch_tnp_emails(gmail, set())
     assert all(e.received_at.tzinfo is not None for e in emails)
 
 

@@ -104,19 +104,17 @@ def read_message(service, message_id: str) -> RawEmail:
     )
 
 
-def fetch_tnp_emails(service, after: datetime | None = None) -> list[RawEmail]:
-    window_start = datetime.now(timezone.utc) - timedelta(days=SYNC_WINDOW_DAYS)
-    start = max(after, window_start) if after else window_start
+def fetch_tnp_emails(service, known_ids: set[str]) -> list[RawEmail]:
+    """TNP emails of the last SYNC_WINDOW_DAYS that are not saved yet, newest first.
 
+    Compares ids instead of asking for "everything after the newest saved email": with such a
+    bookmark, one email saved out of order would hide all unsaved emails before it for good."""
+    start = datetime.now(timezone.utc) - timedelta(days=SYNC_WINDOW_DAYS)
     ids = list_message_ids(service, f'from:{TNP_SENDER} after:{int(start.timestamp())}')
-    if not ids:
+    missing = [i for i in ids if i not in known_ids][:MAX_EMAILS_PER_RUN]
+    if not missing:
         print("No new emails from TNP.")
-        return []
-
-    # Oldest first, and only the oldest MAX_EMAILS_PER_RUN. The caller's bookmark is the
-    # newest saved email, so processing newest first would skip the older ones for good.
-    ids = list(reversed(ids))[:MAX_EMAILS_PER_RUN]
-    return sorted((read_message(service, i) for i in ids), key=lambda e: e.received_at)
+    return sorted((read_message(service, i) for i in missing), key=lambda e: e.received_at, reverse=True)
 
 
 def fetch_older_emails(service, subject: str, known_ids: set[str]) -> list[RawEmail]:

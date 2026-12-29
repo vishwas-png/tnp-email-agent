@@ -13,7 +13,7 @@ from backend.db.crud import (
     save_extraction_result,
     record_failure,
     reuse_extraction,
-    get_latest_received_at,
+    get_saved_gmail_ids,
     get_stuck_emails,
 )
 from backend.timeutils import as_utc, to_ist
@@ -48,16 +48,18 @@ def notify_if_verified(session, user, extraction_row, email_row):
     return True
 
 
-def process_email(session, user, email_row, raw_email):
+def process_email(session, user, email_row, raw_email, use_llm=True):
     extraction_row = reuse_extraction(session, email_row)
     if extraction_row:
         print(f"Email {email_row.id} reused: same email already read for another account")
+    elif not use_llm:
+        return      # stays saved and unread, so a later run picks it up
     else:
         try:
             result = workflow.invoke({"raw_email": raw_email})
         except LLM_UNAVAILABLE:
             # Nothing is wrong with this email, so it must not use up one of its attempts.
-            # The next email would hit the same problem, so the caller stops this user's run.
+            # The next email would hit the same problem, so the caller stops using the LLM.
             raise
         except Exception as e:
             failure = record_failure(session, email_row.id)
@@ -74,18 +76,25 @@ def process_email(session, user, email_row, raw_email):
 
 def process_user(session, user):
     service = get_gmail_service(user.email)
+    llm_error = None
+
+    def process(email_row, raw_email):
+        # Without the LLM we still go on: later emails may be free copies from another account.
+        nonlocal llm_error
+        try:
+            process_email(session, user, email_row, raw_email, use_llm=llm_error is None)
+        except LLM_UNAVAILABLE as e:
+            llm_error = e
 
     # Read this list first, so an email that fails in pass 1 is not retried in the same run.
     stuck_emails = get_stuck_emails(session, user_id=user.id)
 
-    # Pass 1: new emails since the newest one we have saved (the bookmark). They go first,
-    # so a backlog cannot use up the LLM quota before today's notices are read.
-    latest = get_latest_received_at(session, user_id=user.id)
-    for raw_email in fetch_tnp_emails(service, after=latest):
+    # Pass 1: recent emails that are not saved yet. They go first, so a backlog cannot
+    # use up the LLM quota before today's notices are read.
+    for raw_email in fetch_tnp_emails(service, get_saved_gmail_ids(session, user.id)):
         if is_duplicate_email(session, raw_email.gmail_message_id):
             continue
-        email_row = save_email(session, raw_email, user_id=user.id)
-        process_email(session, user, email_row, raw_email)
+        process(save_email(session, raw_email, user_id=user.id), raw_email)
 
     # Pass 2: saved emails whose processing crashed or never finished.
     for email_row in stuck_emails:
@@ -95,8 +104,10 @@ def process_user(session, user):
             body=email_row.body or "",
             received_at=as_utc(email_row.received_at),
         )
-        print(f"Retrying stuck email {email_row.id}")
-        process_email(session, user, email_row, raw_email)
+        process(email_row, raw_email)
+
+    if llm_error:
+        raise llm_error     # the caller reports it
 
 
 def index_for_search(session, user):
@@ -128,7 +139,6 @@ def process_all_users() -> int:
             try:
                 process_user(session, user)
             except groq.RateLimitError:
-                # Only this user stops: the next one may still get free copies of emails read already.
                 session.rollback()
                 print(f"LLM limit reached for user {user.id}; the next run continues with the remaining emails.")
             except Exception as e:
