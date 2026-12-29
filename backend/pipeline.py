@@ -26,6 +26,10 @@ from backend.rag.index import embed_missing
 NOTIFY_WINDOW = timedelta(hours=1)
 PUSH_BODY_MAX_CHARS = 100   # keep lock-screen text short
 
+# The LLM service or our key is the problem, not the email.
+LLM_UNAVAILABLE = (groq.RateLimitError, groq.APIConnectionError, groq.InternalServerError,
+                   groq.AuthenticationError, groq.PermissionDeniedError)
+
 
 # Logs use ids, never subjects or addresses: on GitHub Actions they are public.
 
@@ -51,9 +55,9 @@ def process_email(session, user, email_row, raw_email):
     else:
         try:
             result = workflow.invoke({"raw_email": raw_email})
-        except groq.RateLimitError:
+        except LLM_UNAVAILABLE:
             # Nothing is wrong with this email, so it must not use up one of its attempts.
-            # The next email would hit the same limit, so the caller stops this user's run.
+            # The next email would hit the same problem, so the caller stops this user's run.
             raise
         except Exception as e:
             failure = record_failure(session, email_row.id)

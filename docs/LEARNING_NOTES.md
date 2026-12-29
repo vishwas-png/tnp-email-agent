@@ -477,3 +477,16 @@ A rate limit counted as a failed attempt. After 3 attempts an email becomes `fai
 
 ### Next option (not built)
 - One LLM request per email instead of two, by merging classify into extract. It halves the use again, but changes the graph and needs a quality check first.
+
+---
+
+## Stage 7f — First live deployment: what broke (2026-12-29)
+
+- **Works:** the Docker build on Render, `/healthz`, the website, Google login.
+- **A space in `PUBLIC_URL`** broke the login address and silently turned off `Secure` cookies.
+- **A line break after `GROQ_API_KEY`** in GitHub made every request fail with `APIConnectionError`. The message says "connection", but the real cause was an illegal HTTP header.
+- **Fix:** `backend/__init__.py` strips the settings before any module reads them.
+- **The same design bug again:** connection errors used up attempts, as rate limits did before. I had fixed one error type, not the whole group. Now every "service or key" error (`LLM_UNAVAILABLE`) pauses that user's run and costs no attempt. Outages and bad keys also turn the job red; a rate limit does not.
+- **Limit:** if one email always causes a timeout or a server error, it blocks the emails behind it for that user. The red job is the only signal.
+- **Google access expires after 7 days** in "Testing" mode: the second account was skipped with `RefreshError` until it logs in again.
+- **GitHub's timer is not reliable:** set to 30 minutes, but the runs we saw were 9-11 hours apart. Urgent notices need a better trigger.

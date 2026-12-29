@@ -222,3 +222,25 @@ def test_second_user_still_gets_free_copies_when_the_quota_is_used_up(session, e
     session.expire_all()
     copied = session.exec(select(ExtractedInfoDB).join(Email).where(Email.user_id == other.id)).all()
     assert [c.processing_status for c in copied] == ["verified"]
+
+
+@pytest.mark.parametrize("name", ["APIConnectionError", "AuthenticationError", "InternalServerError"])
+def test_llm_outage_or_bad_key_costs_no_attempts_and_reports_the_user(session, engine, user, monkeypatch, name):
+    import groq
+    import httpx
+    request = httpx.Request("POST", "https://llm")
+    error = (groq.APIConnectionError(request=request) if name == "APIConnectionError"
+             else getattr(groq, name)("down", response=httpx.Response(500, request=request), body=None))
+
+    class Down:
+        def invoke(self, state):
+            raise error
+
+    now = datetime.now(timezone.utc)
+    monkeypatch.setattr(pipeline, "engine", engine)
+    monkeypatch.setattr(pipeline, "workflow", Down())
+    monkeypatch.setattr(pipeline, "get_gmail_service", lambda email: None)
+    monkeypatch.setattr(pipeline, "fetch_tnp_emails", lambda service, after=None: [raw("m1", now), raw("m2", now)])
+    assert pipeline.process_all_users() == 1        # the job turns red
+    session.expire_all()
+    assert session.exec(select(ExtractedInfoDB)).all() == []

@@ -86,3 +86,14 @@ def test_logs_never_contain_addresses_or_error_details(session, user, engine, mo
     assert pipeline.process_all_users() == 1
     output = capsys.readouterr().out
     assert user.email not in output and "ValueError" in output
+
+
+def test_stray_line_breaks_in_settings_are_removed(monkeypatch):
+    import importlib
+    import os
+
+    import backend
+    monkeypatch.setenv("GROQ_API_KEY", " key\n")
+    monkeypatch.setenv("PUBLIC_URL", " https://app.example.com ")
+    importlib.reload(backend)
+    assert (os.environ["GROQ_API_KEY"], os.environ["PUBLIC_URL"]) == ("key", "https://app.example.com")
