@@ -1,16 +1,6 @@
-from langchain_groq import ChatGroq
+from backend.graph.nodes.llm import llm
 from backend.schemas.models import GraphState, ExtractedInfo
 from backend.graph.nodes.prompts import TNP_SUMMARY_PROMPT
-
-from dotenv import load_dotenv
-import os 
-
-load_dotenv()
-
-llm=ChatGroq(
-    model="openai/gpt-oss-120b",
-    temperature=0
-)
 
 
 def summary_node(state:GraphState)->GraphState:

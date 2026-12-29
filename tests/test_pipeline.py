@@ -244,3 +244,30 @@ def test_llm_outage_or_bad_key_costs_no_attempts_and_reports_the_user(session, e
     assert pipeline.process_all_users() == 1        # the job turns red
     session.expire_all()
     assert session.exec(select(ExtractedInfoDB)).all() == []
+
+
+@pytest.mark.parametrize("limited_replies, succeeds", [(4, True), (99, False)])
+def test_llm_client_waits_out_a_short_limit_but_gives_up_on_a_long_one(monkeypatch, limited_replies, succeeds):
+    import groq
+    import httpx
+    from langchain_groq import ChatGroq
+    from backend.graph.nodes.llm import MAX_RETRIES, llm
+    assert llm.max_retries == MAX_RETRIES
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    calls = []
+
+    def reply(request):
+        calls.append(1)
+        if len(calls) <= limited_replies:
+            return httpx.Response(429, headers={"retry-after": "5"}, json={"error": {"message": "limit"}})
+        return httpx.Response(200, json={"id": "1", "object": "chat.completion", "created": 1, "model": "m", "choices": [
+            {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}]})
+
+    client = ChatGroq(model="m", api_key="k", max_retries=MAX_RETRIES,
+                      http_client=httpx.Client(transport=httpx.MockTransport(reply)))
+    if succeeds:
+        assert client.invoke("hi").content == "ok"
+    else:
+        with pytest.raises(groq.RateLimitError):
+            client.invoke("hi")
+        assert len(calls) == MAX_RETRIES + 1

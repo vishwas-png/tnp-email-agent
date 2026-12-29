@@ -490,3 +490,9 @@ A rate limit counted as a failed attempt. After 3 attempts an email becomes `fai
 - **Limit:** if one email always causes a timeout or a server error, it blocks the emails behind it for that user. The red job is the only signal.
 - **Google access expires after 7 days** in "Testing" mode: the second account was skipped with `RefreshError` until it logs in again.
 - **GitHub's timer is not reliable:** set to 30 minutes, but the runs we saw were 9-11 hours apart. Urgent notices need a better trigger.
+
+### Two different Groq limits
+- The next run read 6 emails and stopped, with 86 of 100 daily requests left. It had hit the **per-minute** limit (8,000 tokens), not the daily one.
+- Both limits raise the same `RateLimitError`. The difference is the `retry-after` header: seconds for the minute limit, much longer for the daily one.
+- Fix: one shared client (`backend/graph/nodes/llm.py`) with 6 retries. The Groq client obeys `retry-after` up to 60 seconds, so it waits out the minute limit and still gives up on the daily one.
+- The job may now take longer, so its time limit went from 25 to 45 minutes. If it is cut off, finished emails are already saved.

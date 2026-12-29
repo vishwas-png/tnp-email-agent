@@ -17,7 +17,7 @@ jobs:
     # Does nothing until the repository variable PIPELINE_ENABLED is set to true.
     if: vars.PIPELINE_ENABLED == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45 # a backlog is slow: Groq allows only 2-3 emails a minute
     env:
       EMBEDDING_CACHE_DIR: ${{ github.workspace }}/.models
     steps:
